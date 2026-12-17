@@ -95,6 +95,8 @@ export function friendlyError(status: number, bodyText: string, p: ProviderDef):
     return `利用上限（レート制限）に達しました。対処：少し待って再送するか、各社の利用状況を確認してください。${tail}`;
   if (status === 400)
     return `リクエストが受け付けられませんでした。対処：モデル名と入力内容を確認してください。${tail}`;
+  if (status === 502 || status === 503 || status === 529)
+    return `接続先の上流が混雑しているか、そのモデルを受け付けるチャンネルが今ありません（${status}）。対処：少し待って再送するか、モデル選択で別のモデルを試してください。${tail}`;
   return `通信エラー（${status}）が発生しました。対処：電波とキーを確認して再送してください。${tail}`;
 }
 

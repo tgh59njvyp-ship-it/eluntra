@@ -122,6 +122,19 @@ function routeModeOf(p: ProviderDef): RouteMode {
   return "auto";
 }
 
+
+/**
+ * カスタム接続先の503（上流プールの混雑・一時的なチャンネル不在）は、
+ * 少し待って1回だけ自動で再送する。503は処理前に返るため二重課金の心配はない。
+ */
+async function fetchCustomRetry(doFetch: () => Promise<Response>): Promise<Response> {
+  const res = await doFetch();
+  if (res.status !== 503) return res;
+  await res.text().catch(() => "");
+  await new Promise((r) => setTimeout(r, 2500));
+  return doFetch();
+}
+
 async function streamOpenAI(p: ProviderDef, model: string, history: ChatMessage[], onDelta: OnDelta, signal?: AbortSignal): Promise<ChatResult> {
   const key = effectiveToken(p.id);
   const base = effectiveBase(p.id);
@@ -137,7 +150,8 @@ async function streamOpenAI(p: ProviderDef, model: string, history: ChatMessage[
   const path = p.chatPath || "/chat/completions";
   const headers: Record<string, string> = { "Content-Type": "application/json", ...identityHeaders(p.custom) };
   if (key) headers.Authorization = `Bearer ${key}`;
-  const res = await fetchWithTimeout(`${base}${path}`, { method: "POST", headers, body: JSON.stringify(body) }, 90000, signal, routeModeOf(p));
+  const doFetch = () => fetchWithTimeout(`${base}${path}`, { method: "POST", headers, body: JSON.stringify(body) }, 90000, signal, routeModeOf(p));
+  const res = p.custom ? await fetchCustomRetry(doFetch) : await doFetch();
   if (!res.ok) await throwHttpError(res, p);
   const text = await readSse(
     res,
@@ -161,7 +175,8 @@ async function completeOpenAI(p: ProviderDef, model: string, history: ChatMessag
   const path = p.chatPath || "/chat/completions";
   const headers: Record<string, string> = { "Content-Type": "application/json", ...identityHeaders(p.custom) };
   if (key) headers.Authorization = `Bearer ${key}`;
-  const res = await fetchWithTimeout(`${base}${path}`, { method: "POST", headers, body: JSON.stringify(body) }, 90000, signal, routeModeOf(p));
+  const doFetch = () => fetchWithTimeout(`${base}${path}`, { method: "POST", headers, body: JSON.stringify(body) }, 90000, signal, routeModeOf(p));
+  const res = p.custom ? await fetchCustomRetry(doFetch) : await doFetch();
   if (!res.ok) await throwHttpError(res, p);
   const j = (await res.json()) as {
     choices?: Array<{ message?: { content?: string } }>;
@@ -351,7 +366,7 @@ async function streamAnthropicCustom(p: ProviderDef, model: string, history: Cha
   };
   const sys = systemText(p, effort);
   if (sys) body.system = sys;
-  const res = await fetchWithTimeout(`${base}/messages`, {
+  const res = await fetchCustomRetry(() => fetchWithTimeout(`${base}/messages`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -362,7 +377,7 @@ async function streamAnthropicCustom(p: ProviderDef, model: string, history: Cha
       ...identityHeaders(p.custom),
     },
     body: JSON.stringify(body),
-  }, 90000, signal, routeModeOf(p));
+  }, 90000, signal, routeModeOf(p)));
   if (!res.ok) await throwHttpError(res, p);
   const ct = res.headers.get("content-type") || "";
   if (!ct.includes("text/event-stream")) {
@@ -439,11 +454,11 @@ async function streamResponses(p: ProviderDef, model: string, history: ChatMessa
   if (!base) throw missingBaseError(p);
   const headers: Record<string, string> = { "Content-Type": "application/json", ...identityHeaders(p.custom) };
   if (key) headers.Authorization = `Bearer ${key}`;
-  const res = await fetchWithTimeout(`${base}/responses`, {
+  const res = await fetchCustomRetry(() => fetchWithTimeout(`${base}/responses`, {
     method: "POST",
     headers,
     body: JSON.stringify(responsesBody(p, model, history, true)),
-  }, 90000, signal, routeModeOf(p));
+  }, 90000, signal, routeModeOf(p)));
   if (!res.ok) await throwHttpError(res, p);
   const ct = res.headers.get("content-type") || "";
   if (!ct.includes("text/event-stream")) {
@@ -489,11 +504,11 @@ async function completeResponses(p: ProviderDef, model: string, history: ChatMes
   if (!base) throw missingBaseError(p);
   const headers: Record<string, string> = { "Content-Type": "application/json", ...identityHeaders(p.custom) };
   if (key) headers.Authorization = `Bearer ${key}`;
-  const res = await fetchWithTimeout(`${base}/responses`, {
+  const res = await fetchCustomRetry(() => fetchWithTimeout(`${base}/responses`, {
     method: "POST",
     headers,
     body: JSON.stringify(responsesBody(p, model, history, false)),
-  }, 90000, signal, routeModeOf(p));
+  }, 90000, signal, routeModeOf(p)));
   if (!res.ok) await throwHttpError(res, p);
   return { text: responsesJsonText(await res.json(), p) };
 }

@@ -245,7 +245,7 @@ export function ShellMain(p: ShellProps) {
         <div className="dev-title">
           <div className="dev-title-text">
             <span className="dev-appname">Playgrounds</span>
-            <span className="dev-version">v8.1.0 ・ AIコード生成</span>
+            <span className="dev-version">v8.1.1 ・ AIコード生成</span>
           </div>
         </div>
         <button
