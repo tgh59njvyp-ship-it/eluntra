@@ -193,6 +193,16 @@ export default function App() {
             done = true;
             break;
           }
+          if (!model.trim()) {
+            setAi((m) => ({
+              ...m,
+              pending: false,
+              model: provider!.name,
+              content: `（${provider!.name}のモデルが未選択のため送信できませんでした。設定のモデルタブでモデルを選ぶか、モデルIDを直接入力してください）`,
+            }));
+            done = true;
+            break;
+          }
           setAi((m) => ({ ...m, model: `${provider!.name} / ${model}` }));
           try {
             const stConf = getState().conf;

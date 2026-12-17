@@ -88,10 +88,11 @@ export interface CustomPreset {
   base: string;
   format: CustomFormat;
   identity: Identity;
+  defModel?: string;
 }
 
 export const CUSTOM_PRESETS: CustomPreset[] = [
-  { label: "Xingchi", name: "Xingchi", base: "https://api.xingchiapi.com/v1", format: "responses", identity: "codex" },
+  { label: "Xingchi", name: "Xingchi", base: "https://api.xingchiapi.com/v1", format: "responses", identity: "codex", defModel: "gpt-6.1-sol" },
   { label: "OpenAI互換", name: "", base: "", format: "openai", identity: "none" },
   { label: "Responses", name: "", base: "", format: "responses", identity: "none" },
   { label: "Anthropic互換", name: "", base: "", format: "anthropic", identity: "none" },
