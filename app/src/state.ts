@@ -1,5 +1,6 @@
-import { PROVIDERS, findProvider } from "./providers";
-import type { Config, KeyState, ModelMeta, Note, Provider, Session } from "./types";
+import { customAsProvider } from "./customs";
+import { PROVIDERS, allProviders, findProvider, findProviderSafe, setCustomProviders } from "./providers";
+import type { Config, CustomProviderDef, KeyState, ModelMeta, Note, Provider, Session } from "./types";
 import { uid } from "./util";
 
 export const LS = {
@@ -13,6 +14,7 @@ export const LS = {
   modelMeta: "eluntra_model_meta",
   favorites: "eluntra_favorites",
   recents: "eluntra_recents",
+  customs: "eluntra_customs",
 } as const;
 
 export function load<T>(key: string, fallback: T): T {
@@ -45,10 +47,12 @@ export const state = {
   ),
   sessions: load<Session[]>(LS.sess, []),
   notes: load<Note[]>(LS.notes, []),
+  customs: load<CustomProviderDef[]>(LS.customs, []),
   currentId: null as string | null,
 };
 
-PROVIDERS.forEach((p) => {
+setCustomProviders(state.customs.map(customAsProvider));
+allProviders().forEach((p) => {
   if (!state.conf.models[p.id]) state.conf.models[p.id] = p.def;
 });
 
@@ -68,13 +72,20 @@ export function persistModels(): void { save(LS.models, state.fetchedModels); }
 export function persistModelMeta(): void { save(LS.modelMeta, state.modelMeta); }
 export function persistFavorites(): void { save(LS.favorites, state.favorites); }
 export function persistRecents(): void { save(LS.recents, state.recents); }
+export function persistCustoms(): void {
+  save(LS.customs, state.customs);
+  setCustomProviders(state.customs.map(customAsProvider));
+  state.customs.forEach((c) => {
+    if (!state.conf.models[c.id]) state.conf.models[c.id] = c.defModel || "";
+  });
+}
 
 /* ---------- キーの複数欄（keyFields）汎用処理 ----------
    保存形式は従来どおり "::" 区切りで、keyFields の順に結合する。
    Cloudflare の既存保存形式 "AccountID::トークン" とそのまま互換。 */
 
 export function getKeyFields(pid: string): Record<string, string> {
-  const p = PROVIDERS.find((x) => x.id === pid);
+  const p = findProviderSafe(pid);
   const raw = state.keys[pid] || "";
   if (!p || !p.keyFields || !p.keyFields.length) return { key: raw };
   const parts = raw.split("::");
@@ -87,14 +98,14 @@ export function getKeyFields(pid: string): Record<string, string> {
 }
 
 export function joinKeyFields(pid: string, values: Record<string, string>): string {
-  const p = PROVIDERS.find((x) => x.id === pid);
+  const p = findProviderSafe(pid);
   if (!p || !p.keyFields || !p.keyFields.length) return values.key || "";
   return p.keyFields.map((f) => (values[f.id] || "").trim()).join("::").replace(/(::)+$/, "");
 }
 
 /** 旧API互換：{acct, token}（Cloudflareの2欄と、単一キーの token のみ） */
 export function splitSavedKey(pid: string, raw: string): { acct: string; token: string } {
-  const p = PROVIDERS.find((x) => x.id === pid);
+  const p = findProviderSafe(pid);
   if (p?.keyFields && p.keyFields.length >= 2) {
     const parts = (raw || "").split("::");
     return { acct: parts[0] || "", token: parts.slice(1).join("::") };
@@ -107,7 +118,7 @@ export function splitSavedKey(pid: string, raw: string): { acct: string; token: 
   return { acct: "", token: raw || "" };
 }
 export function joinSavedKey(pid: string, acct: string, token: string): string {
-  const p = PROVIDERS.find((x) => x.id === pid);
+  const p = findProviderSafe(pid);
   if (p?.keyFields && p.keyFields.length >= 2) {
     const values: Record<string, string> = {};
     values[p.keyFields[0].id] = acct;
@@ -121,7 +132,7 @@ export function joinSavedKey(pid: string, acct: string, token: string): string {
 
 /** その会社が「使える状態の入力」を持っているか（キー不要の会社はテストOK時のみ候補） */
 export function hasCredentials(pid: string): boolean {
-  const p = PROVIDERS.find((x) => x.id === pid);
+  const p = findProviderSafe(pid);
   if (!p) return false;
   if (p.noKey) return !!state.tested[pid];
   if (p.keyFields && p.keyFields.length) {
@@ -179,7 +190,7 @@ export function resolveAutoWithReason(
   opts: { hasImage?: boolean } = {},
 ): { provider: Provider; model: string; reason: string } | null {
   const kind = classifyQuestion(text, !!opts.hasImage);
-  const cands = PROVIDERS.filter(
+  const cands = allProviders().filter(
     (p) =>
       hasCredentials(p.id) &&
       !autoSkip.has(p.id) &&
@@ -189,7 +200,8 @@ export function resolveAutoWithReason(
   if (!cands.length) return null;
   const scored = cands.map((p) => {
     const model = state.conf.models[p.id] || p.def;
-    let score = 1000 - AUTO_PRIORITY.indexOf(p.id) * 4;
+    const prioIdx = AUTO_PRIORITY.indexOf(p.id);
+    let score = 1000 - (prioIdx < 0 ? AUTO_PRIORITY.length : prioIdx) * 4;
     if (state.tested[p.id]) score += 120;
     if (kind === "image") {
       if (p.caps?.vision) score += 200; else score -= 500;
@@ -232,7 +244,7 @@ export function resolveAuto(): Provider | null {
 
 export function curProv(): Provider {
   if (isAuto()) return resolveAuto() ?? findProvider("gemini");
-  return findProvider(state.conf.provider);
+  return findProviderSafe(state.conf.provider) ?? findProvider("gemini");
 }
 export function curModel(): string {
   const p = curProv();
@@ -243,7 +255,7 @@ export function modelList(pid: string): string[] {
   return fetched && fetched.length ? fetched : findProvider(pid).models;
 }
 export function keyState(pid: string): KeyState {
-  const p = PROVIDERS.find((x) => x.id === pid);
+  const p = findProviderSafe(pid);
   if (state.tested[pid]) return "ok";
   if (p?.noKey) return "set";
   if (p?.keyFields && p.keyFields.length) {
@@ -321,7 +333,7 @@ export function deleteSession(id: string): void {
 }
 
 export function resetAllData(): void {
-  [LS.keys, LS.tested, LS.models, LS.conf, LS.sess, LS.notes, LS.modelMeta, LS.favorites, LS.recents].forEach((k) =>
+  [LS.keys, LS.tested, LS.models, LS.conf, LS.sess, LS.notes, LS.modelMeta, LS.favorites, LS.recents, LS.customs].forEach((k) =>
     localStorage.removeItem(k),
   );
   try { localStorage.removeItem("eluntra_connectors"); } catch { /* ignore */ }
@@ -333,6 +345,8 @@ export function resetAllData(): void {
   state.recents = [];
   state.sessions = [];
   state.notes = [];
+  state.customs = [];
+  setCustomProviders([]);
   state.currentId = null;
   state.conf = { provider: "gemini", models: {}, system: "", temp: 0.7, agent: false, mode: "chat", effort: "medium", proxyOn: true };
   PROVIDERS.forEach((p) => {

@@ -1,7 +1,8 @@
 import { BRAND_ICONS, currentUser, lastSyncAt } from "./auth";
 import { LOGOS, logoTile } from "./logos";
 import { md } from "./markdown";
-import { PROVIDERS, findProvider } from "./providers";
+import { CLAUDE_UA, CODEX_UA, CUSTOM_PRESETS, formatLabel, identityLabel } from "./customs";
+import { PROVIDERS, allProviders, findProvider, findProviderSafe } from "./providers";
 import {
   curModel,
   curProv,
@@ -18,7 +19,7 @@ import {
   stateLabel,
 } from "./state";
 import { CONNECTORS, connectorTested, connectorToken } from "./connectors";
-import type { Message, Session } from "./types";
+import type { CustomProviderDef, Message, Session } from "./types";
 import { $, esc } from "./util";
 
 export const SUGGESTIONS: string[] = [
@@ -41,7 +42,9 @@ export function renderPills(): void {
   const p = curProv();
   const m = curModel();
   const mono = $("#pillMono");
-  mono.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${LOGOS[p.id] || ""}</svg>`;
+  mono.innerHTML = LOGOS[p.id]
+    ? `<svg viewBox="0 0 24 24" aria-hidden="true">${LOGOS[p.id]}</svg>`
+    : `<span class="mono-txt">${esc(p.mono)}</span>`;
   const auto = state.conf.provider === "auto";
   $("#pillName").textContent = auto ? "Eluntra Auto" : p.name;
   $("#pillModel").textContent = auto ? `${p.name} ・ ${m}` : m;
@@ -53,9 +56,9 @@ export function renderPills(): void {
 }
 
 export function renderProvStatus(): void {
-  $("#provStatus").innerHTML = PROVIDERS.map((p) => {
+  $("#provStatus").innerHTML = allProviders().map((p) => {
     const st = keyState(p.id);
-    return `<button class="pstat" data-open-settings="${p.id}">${logoTile(p.id, true)}<span>${esc(p.name)}</span><span class="dot ${st === "ok" ? "ok" : st === "set" ? "set" : ""}"></span></button>`;
+    return `<button class="pstat" data-open-settings="${p.id}">${logoTile(p.id, true, p.mono)}<span>${esc(p.name)}</span><span class="dot ${st === "ok" ? "ok" : st === "set" ? "set" : ""}"></span></button>`;
   }).join("");
 }
 
@@ -78,9 +81,9 @@ export function renderChat(): void {
   const col = $("#chatCol");
   const s = curSession();
   if (!s || !s.messages.length) {
-    const provCells = PROVIDERS.map((p) => {
+    const provCells = allProviders().map((p) => {
       const st = keyState(p.id);
-      return `<button class="prov-chip ${p.id === state.conf.provider ? "on" : ""}" data-pick-prov="${p.id}">${logoTile(p.id, true)}<span>${esc(p.name)}</span><span class="dot ${st === "ok" ? "ok" : st === "set" ? "set" : ""}"></span></button>`;
+      return `<button class="prov-chip ${p.id === state.conf.provider ? "on" : ""}" data-pick-prov="${p.id}">${logoTile(p.id, true, p.mono)}<span>${esc(p.name)}</span><span class="dot ${st === "ok" ? "ok" : st === "set" ? "set" : ""}"></span></button>`;
     }).join("");
     const isCode = state.conf.mode === "code";
     const sugg = isCode ? CODE_SUGGESTIONS : SUGGESTIONS;
@@ -120,7 +123,8 @@ export function fmtFetchedAt(ts?: number): string {
 function renderMsg(m: Message, i: number, s: Session): string {
   const isUser = m.role === "user";
   const provId = s.providerAtSend || s.provider;
-  const prov = PROVIDERS.find((x) => x.id === provId);
+  const prov = findProviderSafe(provId);
+  void prov;
   const foot = isUser
     ? ""
     : `<div class="msg-foot"><button class="foot-btn" data-copy="${i}" aria-label="コピー"><svg class="ic sm" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div>`;
@@ -295,6 +299,9 @@ export function renderSettings(): void {
       `</div></div>`
     );
   }).join("");
+  renderCustomList();
+  renderCustomForm();
+  renderSettingsModelTab();
   renderNotes();
   renderConnectors();
 }
@@ -341,6 +348,7 @@ export function renderNotes(): void {
 }
 
 export function openSettings(focusPid?: string): void {
+  if (focusPid) setSettingsTab("providers", false);
   renderSettings();
   openSheet("settingsSheet");
   closeSidebar();
@@ -373,7 +381,7 @@ const STAR = '<svg class="ic sm" viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.3 5.
 const STAR_ON = '<svg class="ic sm" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"/></svg>';
 
 function capsBadges(pid: string): string {
-  const prov = PROVIDERS.find((x) => x.id === pid);
+  const prov = findProviderSafe(pid);
   if (!prov?.caps) return "";
   const b: string[] = [];
   if (prov.caps.vision) b.push("画像");
@@ -389,13 +397,13 @@ export function renderModelSheet(filter = ""): void {
   const row = document.querySelector<HTMLElement>("#modelProvRow");
   if (row) {
     const provs = modelSheetOpts.connectedOnly
-      ? PROVIDERS.filter((x) => keyState(x.id) !== "none")
-      : PROVIDERS;
+      ? allProviders().filter((x) => keyState(x.id) !== "none")
+      : allProviders();
     row.innerHTML =
       `<button class="mprov ${auto ? "on" : ""}" data-mprov="auto">${AUTO_SVG}<span>Auto</span></button>` +
       provs.map(
         (x) =>
-          `<button class="mprov ${!auto && x.id === p.id ? "on" : ""}" data-mprov="${x.id}">${logoTile(x.id, true)}<span>${esc(x.name)}</span></button>`,
+          `<button class="mprov ${!auto && x.id === p.id ? "on" : ""}" data-mprov="${x.id}">${logoTile(x.id, true, x.mono)}<span>${esc(x.name)}</span></button>`,
       ).join("");
   }
   const favBox = document.querySelector<HTMLElement>("#modelFavRec");
@@ -403,14 +411,14 @@ export function renderModelSheet(filter = ""): void {
     const favs = (state.favorites[p.id] || []).filter((m) => modelList(p.id).includes(m));
     const recents = state.recents
       .map((r) => { const i = r.indexOf(":"); return { pid: r.slice(0, i), model: r.slice(i + 1) }; })
-      .filter((r) => PROVIDERS.some((x) => x.id === r.pid));
+      .filter((r) => !!findProviderSafe(r.pid));
     const parts: string[] = [];
     if (favs.length) {
       parts.push(`<div class="mf-head">お気に入り（${esc(p.name)}）</div>` + favs.map((m) => `<button class="model-item ${m === curModel() && !auto ? "on" : ""}" data-model="${esc(m)}"><span class="mi-id">${esc(m)}</span></button>`).join(""));
     }
     if (recents.length) {
       parts.push(`<div class="mf-head">最近使用</div>` + recents.map((r) => {
-        const rp = PROVIDERS.find((x) => x.id === r.pid);
+        const rp = findProviderSafe(r.pid);
         return `<button class="model-item" data-recent="${esc(r.pid)}" data-model="${esc(r.model)}"><span class="mi-id">${esc(rp ? rp.name : r.pid)} ・ ${esc(r.model)}</span></button>`;
       }).join(""));
     }
@@ -458,3 +466,180 @@ export function currentTheme(): string {
 }
 
 export { findProvider };
+
+/* ---------- 設定タブ（v5.1） ---------- */
+
+export type SettingsTab = "providers" | "models" | "other";
+let settingsTab: SettingsTab = "providers";
+
+export function setSettingsTab(tab: SettingsTab, render = true): void {
+  settingsTab = tab;
+  document.querySelectorAll<HTMLElement>("[data-set-tab]").forEach((el) => {
+    el.classList.toggle("on", el.getAttribute("data-set-tab") === tab);
+  });
+  (["providers", "models", "other"] as SettingsTab[]).forEach((t) => {
+    document.querySelector(`#setPane-${t}`)?.classList.toggle("on", t === tab);
+  });
+  if (render && tab === "models") renderSettingsModelTab();
+}
+
+export function currentSettingsTab(): SettingsTab {
+  return settingsTab;
+}
+
+/* ---------- カスタムプロバイダー一覧・フォーム（v5.1） ---------- */
+
+export interface CustomFormDraft {
+  id: string | null;
+  name: string;
+  base: string;
+  format: string;
+  identity: string;
+  customUa: string;
+  defModel: string;
+  key: string;
+}
+
+export const customFormDraft: CustomFormDraft = {
+  id: null, name: "", base: "", format: "openai", identity: "none", customUa: "", defModel: "", key: "",
+};
+
+export function resetCustomFormDraft(): void {
+  customFormDraft.id = null;
+  customFormDraft.name = "";
+  customFormDraft.base = "";
+  customFormDraft.format = "openai";
+  customFormDraft.identity = "none";
+  customFormDraft.customUa = "";
+  customFormDraft.defModel = "";
+  customFormDraft.key = "";
+}
+
+export function renderCustomList(): void {
+  const box = document.querySelector<HTMLElement>("#customList");
+  if (!box) return;
+  if (!state.customs.length) {
+    box.innerHTML = '<p class="set-desc">まだカスタムプロバイダーはありません。下のプリセットかフォームから追加できます。</p>';
+    return;
+  }
+  box.innerHTML = state.customs.map((c) => {
+    const p = findProviderSafe(c.id);
+    const st = keyState(c.id);
+    const stCls = st === "ok" ? "ok" : st === "set" ? "set" : "";
+    const sub = `${c.base}（${formatLabel(c.format)}・${identityLabel(c)}）`;
+    return (
+      `<div class="prov-row" id="prov-${c.id}">` +
+      `<div class="prov-row-head">${logoTile(c.id, false, p?.mono || c.name.slice(0, 2))}` +
+      `<span><span class="pr-name">${esc(c.name)}</span><br><span class="pr-model">${esc(sub)}</span></span>` +
+      `<span class="st ${stCls}">${stateLabel(c.id)}</span>` +
+      `<button class="icon-btn" data-toggle-key="${c.id}" aria-label="キー設定を開く"><svg class="ic" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button></div>` +
+      `<div class="key-box" id="keybox-${c.id}">` +
+      `<div class="key-line"><input type="password" id="key-${c.id}" placeholder="この接続先のAPIキー" value="${esc(state.keys[c.id] || "")}" autocomplete="off" spellcheck="false">` +
+      `<button class="btn secondary" data-show-key="${c.id}">表示</button></div>` +
+      (state.conf.models[c.id] ? `<p class="set-desc" style="margin:8px 0 0">現在のモデル：${esc(state.conf.models[c.id])}</p>` : "") +
+      `<div class="key-actions"><button class="btn primary sm" data-save-key="${c.id}">保存</button>` +
+      `<button class="btn secondary sm" data-test-key="${c.id}">接続テスト</button>` +
+      `<button class="btn ghost sm" data-use-prov="${c.id}">この会社を使う</button>` +
+      `<button class="btn ghost sm" data-custom-edit="${c.id}">編集</button>` +
+      `<button class="btn ghost sm" data-custom-del="${c.id}">削除</button></div>` +
+      `<div class="test-result" id="test-${c.id}"></div>` +
+      `</div></div>`
+    );
+  }).join("");
+}
+
+export function renderCustomForm(): void {
+  const box = document.querySelector<HTMLElement>("#customFormBox");
+  if (!box) return;
+  const d = customFormDraft;
+  const editing = !!d.id;
+  const uaPreview =
+    d.identity === "codex" ? CODEX_UA : d.identity === "claude" ? CLAUDE_UA : "";
+  box.innerHTML =
+    `<div class="preset-row">` +
+    CUSTOM_PRESETS.map((pr, i) => `<button class="preset-chip" data-custom-preset="${i}">${esc(pr.label)}</button>`).join("") +
+    `</div>` +
+    `<div class="custom-form" id="customForm">` +
+    `<div class="field"><label for="cf-name">名前</label><input type="text" id="cf-name" placeholder="例：Xingchi" value="${esc(d.name)}" autocomplete="off"></div>` +
+    `<div class="field"><label for="cf-base">ベースURL</label><input type="text" class="mono-in" id="cf-base" placeholder="https://api.example.com/v1" value="${esc(d.base)}" autocomplete="off" spellcheck="false"></div>` +
+    `<div class="field"><label for="cf-format">API形式</label><select id="cf-format">` +
+    `<option value="openai"${d.format === "openai" ? " selected" : ""}>OpenAI互換（/chat/completions）</option>` +
+    `<option value="responses"${d.format === "responses" ? " selected" : ""}>Responses（/responses）</option>` +
+    `<option value="anthropic"${d.format === "anthropic" ? " selected" : ""}>Anthropic互換（/messages）</option>` +
+    `</select></div>` +
+    `<div class="field"><label for="cf-identity">クライアント識別（User-Agent偽装）</label><select id="cf-identity">` +
+    `<option value="none"${d.identity === "none" ? " selected" : ""}>なし</option>` +
+    `<option value="codex"${d.identity === "codex" ? " selected" : ""}>Codex CLI</option>` +
+    `<option value="claude"${d.identity === "claude" ? " selected" : ""}>Claude Code</option>` +
+    `<option value="custom"${d.identity === "custom" ? " selected" : ""}>カスタムUA</option>` +
+    `</select>` +
+    (uaPreview ? `<p class="ua-preview">送信時のUser-Agent：${esc(uaPreview)}${d.identity === "codex" ? "（originator / version ヘッダーも付けます）" : ""}</p>` : "") +
+    `</div>` +
+    (d.identity === "custom"
+      ? `<div class="field"><label for="cf-ua">User-Agent</label><input type="text" class="mono-in" id="cf-ua" placeholder="例：my-client/1.0" value="${esc(d.customUa)}" autocomplete="off" spellcheck="false"></div>`
+      : "") +
+    `<div class="field"><label for="cf-model">初期モデルID（任意）</label><input type="text" class="mono-in" id="cf-model" placeholder="例：gpt-6.1-sol（あとで一覧取得でも選べます）" value="${esc(d.defModel)}" autocomplete="off" spellcheck="false"></div>` +
+    `<div class="field"><label for="cf-key">APIキー</label><input type="password" class="mono-in" id="cf-key" placeholder="この接続先のAPIキー" value="${esc(d.key)}" autocomplete="off" spellcheck="false"></div>` +
+    `<div class="key-actions"><button class="btn primary sm" data-custom-submit>${editing ? "保存する" : "追加する"}</button>` +
+    (editing ? `<button class="btn ghost sm" data-custom-cancel>キャンセル</button>` : "") +
+    `</div></div>`;
+}
+
+/* ---------- 設定のモデルタブ（v5.1） ---------- */
+
+/** モデルタブで閲覧中の会社（"" は現在の会社に追従） */
+export const settingsModelState = { pid: "" };
+
+export function browsingProviderId(): string {
+  if (settingsModelState.pid && (settingsModelState.pid === "auto" || findProviderSafe(settingsModelState.pid))) {
+    return settingsModelState.pid;
+  }
+  return state.conf.provider;
+}
+
+export function renderSettingsModelTab(): void {
+  const curBox = document.querySelector<HTMLElement>("#setModelCurrent");
+  const row = document.querySelector<HTMLElement>("#setModelProvRow");
+  const listBox = document.querySelector<HTMLElement>("#setModelList");
+  if (!curBox || !row || !listBox) return;
+  const auto = state.conf.provider === "auto";
+  const cur = curProv();
+  curBox.innerHTML =
+    `<div class="set-model-current">${logoTile(cur.id, true, cur.mono)}` +
+    `<span><span class="smc-label">モデル切替の現在値</span><br>` +
+    `<span class="smc-value">${auto ? `Eluntra Auto（${esc(cur.name)}）` : esc(cur.name)} ・ ${esc(curModel() || "モデル未選択")}</span></span></div>`;
+  const browseId = browsingProviderId();
+  const browseAuto = browseId === "auto";
+  const bp = browseAuto ? cur : findProvider(browseId);
+  row.innerHTML =
+    `<button class="mprov ${browseAuto ? "on" : ""}" data-set-mprov="auto">${AUTO_SVG}<span>Auto</span></button>` +
+    allProviders().map(
+      (x) =>
+        `<button class="mprov ${!browseAuto && x.id === bp.id ? "on" : ""}" data-set-mprov="${x.id}">${logoTile(x.id, true, x.mono)}<span>${esc(x.name)}</span></button>`,
+    ).join("");
+  const meta = state.modelMeta[bp.id];
+  const metaBox = document.querySelector<HTMLElement>("#setModelMeta");
+  if (metaBox) {
+    metaBox.textContent = meta?.fetchedAt
+      ? `最終取得：${fmtFetchedAt(meta.fetchedAt)}${meta.note ? "（" + meta.note + "）" : ""}`
+      : (bp.modelsNote || "");
+  }
+  const filter = (document.querySelector<HTMLInputElement>("#setModelSearch")?.value || "").toLowerCase();
+  const selected = state.conf.models[bp.id] || "";
+  const favs = (state.favorites[bp.id] || []).filter((m) => modelList(bp.id).includes(m));
+  const models = modelList(bp.id).filter((m) => !filter || m.toLowerCase().includes(filter));
+  const item = (m: string) =>
+    `<div class="model-item ${m === selected && state.conf.provider === bp.id ? "on" : ""}"><button class="mi-main" data-set-model="${esc(m)}"><span class="mi-id">${esc(m)}</span>${capsBadges(bp.id)}<svg class="ic sm check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg></button><button class="mi-star ${isFavorite(bp.id, m) ? "on" : ""}" data-set-fav="${esc(m)}" aria-label="お気に入り">${isFavorite(bp.id, m) ? STAR_ON : STAR}</button></div>`;
+  const parts: string[] = [];
+  if (favs.length && !filter) {
+    parts.push(`<div class="mf-head">お気に入り（${esc(bp.name)}）</div>` + favs.map(item).join(""));
+  }
+  if (models.length) {
+    parts.push(models.map(item).join(""));
+  } else {
+    parts.push(
+      `<p style="padding:16px 0;color:var(--text-2);font-size:14px">${filter ? "一致するモデルがありません。" : "モデルがまだありません。「一覧を取得」を押すか、下のカスタム入力で直接指定してください。"}</p>`,
+    );
+  }
+  listBox.innerHTML = parts.join("");
+}

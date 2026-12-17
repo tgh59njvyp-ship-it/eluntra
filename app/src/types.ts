@@ -2,7 +2,26 @@
 
 export type ProviderType =
   | "openai" | "gemini" | "anthropic" | "cohere"
-  | "replicate" | "bedrock" | "azure" | "vertex";
+  | "replicate" | "bedrock" | "azure" | "vertex" | "responses";
+
+/** カスタムプロバイダーのAPI形式 */
+export type CustomFormat = "openai" | "responses" | "anthropic";
+/** クライアント識別（User-Agent偽装の種類） */
+export type Identity = "none" | "codex" | "claude" | "custom";
+
+/** ユーザーが追加するカスタムプロバイダーの定義（キーは含まない） */
+export interface CustomProviderDef {
+  id: string;
+  name: string;
+  /** ユーザーが入力したベースURL（正規化は customs.ts が行う） */
+  base: string;
+  format: CustomFormat;
+  identity: Identity;
+  /** identity が custom のときに送るUser-Agent */
+  customUa?: string;
+  /** 初期モデルID（任意。一覧取得で更新できる） */
+  defModel?: string;
+}
 
 /** 複数欄のキー入力（Cloudflare / Azure / Bedrock / Vertex / ローカルのベースURL変更など） */
 export interface KeyField {
@@ -52,6 +71,8 @@ export interface Provider {
   modelsNote?: string;
   /** 設定画面に出す方式差の注記 */
   note?: string;
+  /** カスタムプロバイダーの場合、その定義 */
+  custom?: CustomProviderDef;
 }
 
 export type Role = "user" | "assistant";

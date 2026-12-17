@@ -267,8 +267,25 @@ export const PROVIDERS: Provider[] = [
   },
 ];
 
+/* ---------- カスタムプロバイダーの登録（state.ts が起動時と変更時に渡す） ---------- */
+
+let customProviders: Provider[] = [];
+
+export function setCustomProviders(list: Provider[]): void {
+  customProviders = list;
+}
+
+/** 内蔵30社＋カスタム（追加順） */
+export function allProviders(): Provider[] {
+  return [...PROVIDERS, ...customProviders];
+}
+
+export function findProviderSafe(id: string): Provider | undefined {
+  return PROVIDERS.find((x) => x.id === id) ?? customProviders.find((x) => x.id === id);
+}
+
 export function findProvider(id: string): Provider {
-  const p = PROVIDERS.find((x) => x.id === id);
+  const p = findProviderSafe(id);
   if (!p) throw new Error(`未知のプロバイダー: ${id}`);
   return p;
 }

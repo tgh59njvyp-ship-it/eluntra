@@ -15,7 +15,8 @@ import { copyRepairLog, installWatchdog, renderRepairPanel, runSelfRepair, setAu
 import { callWithFallback, fetchModels, providerSupportsImage, testConnection, UserError } from "./api";
 import { connectorTested, connectorTokens, persistConnectors, testConnector } from "./connectors";
 import { logoTile } from "./logos";
-import { PROVIDERS, findProvider } from "./providers";
+import { CUSTOM_PRESETS, normalizeBase } from "./customs";
+import { allProviders, findProvider } from "./providers";
 import {
   SUGGESTIONS,
   applyTheme,
@@ -33,6 +34,14 @@ import {
   renderSettings,
   scrollBottom,
   renderNotes,
+  browsingProviderId,
+  customFormDraft,
+  renderCustomForm,
+  renderSettingsModelTab,
+  resetCustomFormDraft,
+  setSettingsTab,
+  settingsModelState,
+  type SettingsTab,
 } from "./render";
 import { md } from "./markdown";
 import {
@@ -53,17 +62,20 @@ import {
   ensureSession,
   load,
   persistConf,
+  persistCustoms,
   joinSavedKey,
   persistKeys,
   persistNotes,
   persistSessions,
   splitSavedKey,
   persistTested,
+  persistFavorites,
+  persistModels,
   resetAllData,
   runtime,
   state,
 } from "./state";
-import type { Attachment, Message, Provider, Session } from "./types";
+import type { Attachment, CustomFormat, CustomProviderDef, Identity, Message, Provider, Session } from "./types";
 import { $, esc, toast } from "./util";
 
 /* バナー内のボタンから呼べるよう公開する */
@@ -90,6 +102,7 @@ function setSendBtn(stop: boolean): void {
 const autoFetchTried = new Set<string>();
 
 async function autoFetchModels(pid: string, force = false): Promise<void> {
+  if (pid === "auto") pid = curProv().id;
   const key = (state.keys[pid] || "").trim();
   const prov = findProvider(pid);
   if (!key && !prov.noKey && !prov.local) return;
@@ -102,6 +115,7 @@ async function autoFetchModels(pid: string, force = false): Promise<void> {
     if (document.querySelector("#modelSheet.on")) {
       renderModelSheet(($("#modelSearch") as HTMLInputElement).value);
     }
+    if (document.querySelector("#settingsSheet.on")) renderSettingsModelTab();
   } catch {
     /* 自動取得の失敗は静かに扱う（手動の「一覧を取得」で再試行できる） */
   }
@@ -712,6 +726,200 @@ document.addEventListener("click", (e: Event) => {
     toast(`モデルを ${state.conf.models[curProv().id]} にしました`);
     return;
   }
+
+  const stab = target.closest<HTMLElement>("[data-set-tab]");
+  if (stab) {
+    setSettingsTab(stab.getAttribute("data-set-tab") as SettingsTab);
+    return;
+  }
+  const preset = target.closest<HTMLElement>("[data-custom-preset]");
+  if (preset) {
+    readCustomFormInputs();
+    const pr = CUSTOM_PRESETS[Number(preset.getAttribute("data-custom-preset"))];
+    if (pr) {
+      if (pr.name) customFormDraft.name = pr.name;
+      if (pr.base) customFormDraft.base = pr.base;
+      customFormDraft.format = pr.format;
+      customFormDraft.identity = pr.identity;
+      if (pr.defModel) customFormDraft.defModel = pr.defModel;
+      renderCustomForm();
+    }
+    return;
+  }
+  if (target.closest("[data-custom-cancel]")) {
+    resetCustomFormDraft();
+    renderCustomForm();
+    return;
+  }
+  if (target.closest("[data-custom-submit]")) {
+    submitCustomForm();
+    return;
+  }
+  const cedit = target.closest<HTMLElement>("[data-custom-edit]");
+  if (cedit) {
+    startEditCustom(cedit.getAttribute("data-custom-edit") as string);
+    return;
+  }
+  const cdel = target.closest<HTMLElement>("[data-custom-del]");
+  if (cdel) {
+    deleteCustom(cdel.getAttribute("data-custom-del") as string);
+    return;
+  }
+  const smp = target.closest<HTMLElement>("[data-set-mprov]");
+  if (smp) {
+    const id = smp.getAttribute("data-set-mprov") as string;
+    settingsModelState.pid = id;
+    if (id === "auto") {
+      state.conf.provider = "auto";
+      persistConf();
+      renderAll();
+      toast("Eluntra Autoに切り替えました");
+      void autoFetchModels(curProv().id);
+    } else {
+      void autoFetchModels(id);
+    }
+    renderSettingsModelTab();
+    return;
+  }
+  const sfav = target.closest<HTMLElement>("[data-set-fav]");
+  if (sfav) {
+    const browse = browsingProviderId();
+    const pid = browse === "auto" ? curProv().id : browse;
+    const nowFav = toggleFavorite(pid, sfav.getAttribute("data-set-fav") as string);
+    renderSettingsModelTab();
+    toast(nowFav ? "お気に入りに追加しました" : "お気に入りから外しました");
+    return;
+  }
+  const smodel = target.closest<HTMLElement>("[data-set-model]");
+  if (smodel) {
+    const browse = browsingProviderId();
+    const pid = browse === "auto" ? curProv().id : browse;
+    selectModelInSettings(pid, smodel.getAttribute("data-set-model") as string);
+    return;
+  }
+});
+
+
+/* ---------- カスタムプロバイダー・設定モデルタブ（v5.1） ---------- */
+
+function readCustomFormInputs(): void {
+  const v = (id: string): string =>
+    (document.querySelector<HTMLInputElement | HTMLSelectElement>(id)?.value || "").trim();
+  customFormDraft.name = v("#cf-name");
+  customFormDraft.base = v("#cf-base");
+  customFormDraft.format = v("#cf-format") || "openai";
+  customFormDraft.identity = v("#cf-identity") || "none";
+  customFormDraft.customUa = v("#cf-ua");
+  customFormDraft.defModel = v("#cf-model");
+  customFormDraft.key = v("#cf-key");
+}
+
+function submitCustomForm(): void {
+  readCustomFormInputs();
+  const d = customFormDraft;
+  if (!d.name) {
+    toast("名前を入力してください");
+    return;
+  }
+  const normalized = normalizeBase(d.base);
+  if (!normalized) {
+    toast("ベースURLが正しくありません。https:// から始まるURLを入力してください");
+    return;
+  }
+  if (d.identity !== "none" && !normalized.startsWith("https://")) {
+    toast("識別（UA偽装）を使う接続先は、httpsのベースURLが必要です");
+    return;
+  }
+  if (d.identity === "custom" && !d.customUa) {
+    toast("User-Agentを入力してください");
+    return;
+  }
+  const def: CustomProviderDef = {
+    id: d.id || `custom-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+    name: d.name,
+    base: d.base,
+    format: d.format as CustomFormat,
+    identity: d.identity as Identity,
+    customUa: d.identity === "custom" ? d.customUa : undefined,
+    defModel: d.defModel || undefined,
+  };
+  const i = state.customs.findIndex((c) => c.id === def.id);
+  if (i >= 0) state.customs[i] = def;
+  else state.customs.push(def);
+  persistCustoms();
+  if (d.key) state.keys[def.id] = d.key;
+  delete state.tested[def.id];
+  persistKeys();
+  persistTested();
+  if (def.defModel && !state.fetchedModels[def.id]?.length) {
+    state.conf.models[def.id] = def.defModel;
+    persistConf();
+  }
+  const wasEdit = !!d.id;
+  resetCustomFormDraft();
+  renderSettings();
+  renderAll();
+  toast(wasEdit ? `${def.name}を保存しました` : `${def.name}を追加しました`);
+  if (state.keys[def.id]) void autoFetchModels(def.id, true);
+}
+
+function startEditCustom(id: string): void {
+  const c = state.customs.find((x) => x.id === id);
+  if (!c) return;
+  customFormDraft.id = c.id;
+  customFormDraft.name = c.name;
+  customFormDraft.base = c.base;
+  customFormDraft.format = c.format;
+  customFormDraft.identity = c.identity;
+  customFormDraft.customUa = c.customUa || "";
+  customFormDraft.defModel = c.defModel || "";
+  customFormDraft.key = state.keys[c.id] || "";
+  renderCustomForm();
+  document.querySelector("#customForm")?.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+function deleteCustom(id: string): void {
+  const c = state.customs.find((x) => x.id === id);
+  if (!c) return;
+  if (!window.confirm(`カスタムプロバイダー「${c.name}」を削除しますか？キーも一緒に消えます。`)) return;
+  state.customs = state.customs.filter((x) => x.id !== id);
+  persistCustoms();
+  delete state.keys[id];
+  delete state.tested[id];
+  delete state.fetchedModels[id];
+  delete state.conf.models[id];
+  delete state.favorites[id];
+  state.recents = state.recents.filter((r) => !r.startsWith(`${id}:`));
+  if (state.conf.provider === id) state.conf.provider = "gemini";
+  if (settingsModelState.pid === id) settingsModelState.pid = "";
+  if (customFormDraft.id === id) resetCustomFormDraft();
+  persistKeys();
+  persistTested();
+  persistModels();
+  persistFavorites();
+  persistConf();
+  renderSettings();
+  renderAll();
+  toast(`${c.name}を削除しました`);
+}
+
+/** 設定のモデルタブで選んだモデルを、上部のモデル切替（ピル）へ反映する */
+function selectModelInSettings(pid: string, model: string): void {
+  state.conf.provider = pid;
+  state.conf.models[pid] = model;
+  pushRecent(pid, model);
+  persistConf();
+  renderAll();
+  renderSettingsModelTab();
+  toast(`モデル切替に反映しました：${findProvider(pid).name} ・ ${model}`);
+  if (isLoggedIn()) void pushSync();
+}
+
+document.addEventListener("change", (e: Event) => {
+  if ((e.target as HTMLElement).id === "cf-identity") {
+    readCustomFormInputs();
+    renderCustomForm();
+  }
 });
 
 $("#btnNewChat").addEventListener("click", () => {
@@ -741,6 +949,36 @@ $("#btnTheme2").addEventListener("click", toggleTheme);
 });
 $("#modelSearch").addEventListener("input", (e: Event) => {
   renderModelSheet((e.target as HTMLInputElement).value);
+});
+$("#setModelSearch").addEventListener("input", () => {
+  renderSettingsModelTab();
+});
+$("#btnSetFetchModels").addEventListener("click", () => {
+  void (async () => {
+    const browse = browsingProviderId();
+    const pid = browse === "auto" ? curProv().id : browse;
+    const btn = $("#btnSetFetchModels") as HTMLButtonElement;
+    btn.disabled = true;
+    btn.textContent = "取得中…";
+    try {
+      const ids = await fetchModels(pid);
+      renderSettingsModelTab();
+      renderAll();
+      toast(`${ids.length}件のモデルを取得しました`);
+    } catch (err) {
+      toast(err instanceof UserError ? err.message : "モデル一覧を取得できませんでした");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "一覧を取得";
+    }
+  })();
+});
+$("#btnSetCustomModel").addEventListener("click", () => {
+  const v = ($("#setCustomModel") as HTMLInputElement).value.trim();
+  if (!v) return;
+  const browse = browsingProviderId();
+  const pid = browse === "auto" ? curProv().id : browse;
+  selectModelInSettings(pid, v);
 });
 $("#btnFetchModels").addEventListener("click", () => {
   void (async () => {
@@ -882,6 +1120,7 @@ $("#btnExportAll").addEventListener("click", () => {
     conf: state.conf,
     sessions: state.sessions,
     providers: Object.keys(state.keys),
+    customs: state.customs,
   };
   download("eluntra-data.json", JSON.stringify(data, null, 2), "application/json");
   toast("書き出しました（キー本体は含みません）");
@@ -961,11 +1200,11 @@ document
   renderAll();
   renderAccount();
   void autoFetchModels(state.conf.provider);
-  $("#welcomeKeyLinks").innerHTML = PROVIDERS.map(
+  $("#welcomeKeyLinks").innerHTML = allProviders().map(
     (p) =>
       `<a class="w-keylink" href="${p.getKeyUrl}" target="_blank" rel="noopener">${logoTile(p.id, true)}${esc(p.name)}のキー取得</a>`,
   ).join("");
-  $("#welcomeProvs").innerHTML = PROVIDERS.map(
+  $("#welcomeProvs").innerHTML = allProviders().map(
     (p) =>
       `<span class="w-prov">${logoTile(p.id, true)}${esc(p.name)}</span>`,
   ).join("");

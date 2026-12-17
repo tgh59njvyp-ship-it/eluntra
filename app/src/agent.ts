@@ -1,4 +1,4 @@
-import { apiFetch, callChat, effBase, effToken, friendlyError, UserError } from "./api";
+import { apiFetch, callChat, effBase, effToken, friendlyError, identityHeaders, UserError } from "./api";
 import { isLoggedIn, pushSync} from "./auth";
 import { persistNotes, runtime, state} from "./state";
 import type { Message, Provider} from "./types";
@@ -328,7 +328,7 @@ for (let i = 0; i < MAX_STEPS; i++) {
 throwIfAborted();
 const j = await postJson(
 `${effBase(p, key)}/chat/completions`,
-{ Authorization: `Bearer ${effToken(p, key)}`},
+{ Authorization: `Bearer ${effToken(p, key)}`,...identityHeaders(p)},
 { model, messages, tools, tool_choice: "auto", temperature: state.conf.temp},
 p,
 );
@@ -430,8 +430,10 @@ const j = await postJson(
 `${p.base}/messages`,
 {
 "x-api-key": key,
+...(p.custom? { Authorization: `Bearer ${key}`}: {}),
 "anthropic-version": "2023-06-01",
 "anthropic-dangerous-direct-browser-access": "true",
+...identityHeaders(p),
 },
 { model, max_tokens: 4096, system: systemText(), messages, tools, temperature: state.conf.temp},
 p,
@@ -513,7 +515,7 @@ export function runAgent(
 p: Provider, key: string, model: string, history: Message[], onStep: OnStep,
 ): Promise<AgentResult> {
 runSources = [];
-if (p.type === "replicate" || p.type === "bedrock" || p.type === "azure" || p.type === "vertex") {
+if (p.type === "replicate" || p.type === "bedrock" || p.type === "azure" || p.type === "vertex" || p.type === "responses") {
 return runAgentCohere(p, key, model, history, onStep);
 }
 switch (p.type) {

@@ -1,3 +1,4 @@
+import { CODEX_VERSION, identityUa } from "./customs";
 import { findProvider} from "./providers";
 import { getKeyFields, persistModelMeta, persistModels, persistTested, runtime, splitSavedKey, state} from "./state";
 import type { Message, Provider, SourceLink, TestResult} from "./types";
@@ -54,12 +55,43 @@ return h === "localhost" || h === "127.0.0.1" || h === "[::1]";
 } catch { return false;}
 }
 
-/** 経由がオンなら中継サーバーへ、オフなら各社へ直接。ローカルAIは常に対象外（直接接続） */
+/**
+ * クライアント識別（UA偽装）のヘッダー。ブラウザはUser-Agentを変えられないため、
+ * x-ua 系ヘッダーで中継サーバーへ渡し、サーバー側で本物のUAとして付ける。
+ */
+export function identityHeaders(p: Provider): Record<string, string> {
+if (!p.custom) return {};
+const ua = identityUa(p.custom);
+if (!ua) return {};
+const h: Record<string, string> = { "x-ua": encodeURIComponent(ua) };
+if (p.custom.identity === "codex") {
+h["x-ua-originator"] = "codex_cli_rs";
+h["x-ua-version"] = CODEX_VERSION;
+}
+return h;
+}
+
+export function hasIdentity(p: Provider): boolean {
+return !!p.custom && !!identityUa(p.custom);
+}
+
+/** 経由がオンなら中継サーバーへ、オフなら各社へ直接。ローカルAIは常に対象外（直接接続）。
+    識別（UA偽装）つきのリクエストは設定に関わらず必ず中継サーバーを通す。 */
 export async function apiFetch(url: string, opts?: RequestInit): Promise<Response> {
-if (isLocalUrl(url) ||!proxyEnabled()) return fetch(url, opts);
 const headers = new Headers(opts?.headers);
+const wantUa = headers.has("x-ua");
+if (isLocalUrl(url) || (!proxyEnabled() && !wantUa)) {
+headers.delete("x-ua");
+headers.delete("x-ua-originator");
+headers.delete("x-ua-version");
+return fetch(url, {...opts, headers});
+}
 headers.set("x-target-url", url);
-return fetch(PROXY_URL, {...opts, headers});
+const res = await fetch(PROXY_URL, {...opts, headers});
+if (wantUa && res.headers.get("x-eluntra-proxy") !== "1") {
+throw new UserError("識別用の中継サーバーに接続できませんでした。対処：電波を確認するか、設定でこの接続先の識別を「なし」に戻してください。");
+}
+return res;
 }
 
 /** 会社ごとの実効ベースURL（Cloudflare/Azure/Bedrock/Vertex/ローカルを解決） */
@@ -116,6 +148,7 @@ return undefined;
 
 const IMAGE_PROVIDERS = new Set(["openai", "gemini", "anthropic", "openrouter", "xai", "perplexity", "githubmodels", "vertex", "azure"]);
 export function providerSupportsImage(p: Provider): boolean {
+if (p.custom) return true;
 return IMAGE_PROVIDERS.has(p.id) && p.type!== "replicate" && p.type!== "bedrock";
 }
 export function historyHasImage(history: Message[]): boolean {
@@ -142,6 +175,18 @@ data: (a.dataUrl as string).split(",")[1] || "",
 /* ---------- モデル一覧・接続テスト ---------- */
 
 function modelsRequest(p: Provider, key: string): Promise<Response> {
+if (p.custom) {
+const headers: Record<string, string> = {...identityHeaders(p)};
+if (p.custom.format === "anthropic") {
+headers["x-api-key"] = key;
+headers["Authorization"] = `Bearer ${key}`;
+headers["anthropic-version"] = "2023-06-01";
+headers["anthropic-dangerous-direct-browser-access"] = "true";
+return apiFetch(`${p.base}/models?limit=1000`, { headers});
+}
+headers["Authorization"] = `Bearer ${key}`;
+return apiFetch(`${p.base}/models`, { headers});
+}
 if (p.type === "gemini") return apiFetch(`${p.base}/models?key=${encodeURIComponent(key)}`);
 if (p.type === "anthropic") {
 return apiFetch(`${p.base}/models`, {
@@ -371,7 +416,7 @@ const re = reasoningEffort(p, model);
 if (re) body.reasoning_effort = re;
 const res = await fetchWithTimeout(`${effBase(p, key)}${p.chatPath || "/chat/completions"}`, {
 method: "POST",
-headers: { "Content-Type": "application/json",...bearer(p, key)},
+headers: { "Content-Type": "application/json",...bearer(p, key),...identityHeaders(p)},
 body: JSON.stringify(body),
 });
 if (!res.ok) throw new UserError(friendlyError(res.status, await res.text(), p));
@@ -502,6 +547,7 @@ return full;
 
 /** Anthropic */
 export async function callAnthropic(p: Provider, key: string, model: string, history: Message[], onDelta: OnDelta): Promise<string> {
+if (p.custom) return callAnthropicCustom(p, key, model, history, onDelta);
 const msgs = mergedHistory(history).map((m) => {
 const imgs = m.role === "user"? imagesOf(m): [];
 if (imgs.length) {
@@ -661,6 +707,125 @@ onDelta(full);
 return full;
 }
 
+
+/** Anthropic互換カスタム（任意のベースURL・ストリーミング・識別対応） */
+async function callAnthropicCustom(p: Provider, key: string, model: string, history: Message[], onDelta: OnDelta): Promise<string> {
+const msgs = mergedHistory(history).map((m) => {
+const imgs = m.role === "user"? imagesOf(m): [];
+if (imgs.length) {
+return { role: m.role, content: [{ type: "text", text: plainText(m)},...imgs.map((im) => ({ type: "image", source: { type: "base64", media_type: im.mime, data: im.data}}))]};
+}
+return { role: m.role, content: plainText(m)};
+});
+const body: Record<string, unknown> = { model, max_tokens: 8192, messages: msgs, stream: true, temperature: state.conf.temp};
+const sys = effortSystem(state.conf.system);
+if (sys) body.system = sys;
+const res = await fetchWithTimeout(`${p.base}/messages`, {
+method: "POST",
+headers: {
+"Content-Type": "application/json",
+"x-api-key": key,
+Authorization: `Bearer ${key}`,
+"anthropic-version": "2023-06-01",
+"anthropic-dangerous-direct-browser-access": "true",
+...identityHeaders(p),
+},
+body: JSON.stringify(body),
+});
+if (!res.ok) throw new UserError(friendlyError(res.status, await res.text(), p));
+const ct = res.headers.get("content-type") || "";
+if (!ct.includes("text/event-stream")) {
+const j = (await res.json()) as { content?: Array<{ text?: string}>};
+const full = (j.content || []).map((c) => c.text || "").join("");
+if (!full) throw new Error("応答が空でした。対処：モデルを変えるか、もう一度送ってください。");
+onDelta(full);
+return full;
+}
+let full = "";
+let streamErr = "";
+full = await readSse(res, (j: { type?: string; delta?: { type?: string; text?: string}; error?: { message?: string}}) => {
+if (j.type === "error") streamErr = j.error?.message || "応答が中断されました";
+const delta = j.type === "content_block_delta" && j.delta?.type === "text_delta"? j.delta.text || "": "";
+if (delta) { full += delta; onDelta(full);}
+return delta;
+});
+if (!full && streamErr) throw new UserError(`応答が中断されました。対処：モデルと接続設定を確認してください。（詳細：${streamErr.slice(0, 160)}）`);
+if (!full) throw new Error("応答が空でした。対処：モデルを変えるか、もう一度送ってください。");
+return full;
+}
+
+/** OpenAI Responses形式（カスタム。Codex識別のときは本文もCodex CLIの形に寄せる） */
+export async function callResponses(p: Provider, key: string, model: string, history: Message[], onDelta: OnDelta): Promise<string> {
+const codex = p.custom?.identity === "codex";
+const input = history.map((m) => {
+const imgs = m.role === "user"? imagesOf(m): [];
+if (codex) {
+return {
+type: "message",
+role: m.role,
+content: [
+{ type: m.role === "user"? "input_text": "output_text", text: plainText(m)},
+...imgs.map((im) => ({ type: "input_image", image_url: im.dataUrl})),
+],
+};
+}
+if (imgs.length) {
+return {
+role: m.role,
+content: [
+{ type: "input_text", text: plainText(m)},
+...imgs.map((im) => ({ type: "input_image", image_url: im.dataUrl})),
+],
+};
+}
+return { role: m.role, content: plainText(m)};
+});
+const body: Record<string, unknown> = { model, input, stream: true, store: false};
+const sys = effortSystem(state.conf.system);
+if (sys) body.instructions = sys;
+if (codex) {
+body.tools = [];
+body.tool_choice = "auto";
+body.parallel_tool_calls = true;
+}
+const e = state.conf.effort;
+if (e === "low") body.reasoning = { effort: "low"};
+else if (e === "high" || e === "super") body.reasoning = { effort: "high"};
+const res = await fetchWithTimeout(`${p.base}/responses`, {
+method: "POST",
+headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}`,...identityHeaders(p)},
+body: JSON.stringify(body),
+});
+if (!res.ok) throw new UserError(friendlyError(res.status, await res.text(), p));
+const ct = res.headers.get("content-type") || "";
+if (!ct.includes("text/event-stream")) {
+const j = (await res.json()) as {
+output_text?: string;
+output?: Array<{ content?: Array<{ text?: string; refusal?: string}>}>;
+error?: { message?: string};
+};
+if (j.error?.message) throw new UserError(friendlyError(400, JSON.stringify(j), p));
+const full = j.output_text
+|| (j.output || []).flatMap((item) => item.content || []).map((c) => c.text || c.refusal || "").join("");
+if (!full) throw new Error("応答が空でした。対処：モデルを変えるか、もう一度送ってください。");
+onDelta(full);
+return full;
+}
+let full = "";
+let streamErr = "";
+full = await readSse(res, (j: { type?: string; delta?: string; error?: { message?: string}; response?: { error?: { message?: string}}}) => {
+if (j.type === "error" || j.type === "response.failed" || j.type === "response.incomplete") {
+streamErr = j.error?.message || j.response?.error?.message || "応答が中断されました";
+}
+const delta = (j.type === "response.output_text.delta" || j.type === "response.refusal.delta")? j.delta || "": "";
+if (delta) { full += delta; onDelta(full);}
+return delta;
+});
+if (!full && streamErr) throw new UserError(`応答が中断されました。対処：モデルと接続設定を確認してください。（詳細：${streamErr.slice(0, 160)}）`);
+if (!full) throw new Error("応答が空でした。対処：モデルを変えるか、もう一度送ってください。");
+return full;
+}
+
 /* ---------- 送信の自動リカバリ（v4.11の方針を維持） ---------- */
 
 export async function callWithFallback(
@@ -670,7 +835,8 @@ p: Provider, key: string, model: string, history: Message[], onDelta: OnDelta, o
 if (p.local) return callChat(p, key, model, history, onDelta, opts);
 let lastText = "";
 const wrapped = (t: string): void => { if (t) lastText = t; onDelta(t);};
-const routes: Array<boolean | null> = [null, state.conf.proxyOn === false];
+// 識別（UA偽装）つきは中継経由のみ。直接に切り替えるとUAが外れて弾かれるため、経由で1回だけ再送する
+const routes: Array<boolean | null> = hasIdentity(p)? [true, true]: [null, state.conf.proxyOn === false];
 let lastErr: unknown = null;
 for (const r of routes) {
 setRouteOverride(r);
@@ -697,6 +863,7 @@ p: Provider, key: string, model: string, history: Message[], onDelta: OnDelta, o
 if (p.id === "sambanova" &&!proxyEnabled()) throw new Error(SAMBA_PROXY_MSG);
 if (p.id === "perplexity") return callPerplexity(p, key, model, history, onDelta, opts);
 switch (p.type) {
+case "responses": return callResponses(p, key, model, history, onDelta);
 case "gemini": return callGemini(p, key, model, history, onDelta);
 case "anthropic": return callAnthropic(p, key, model, history, onDelta);
 case "cohere": return callCohere(p, key, model, history, onDelta);

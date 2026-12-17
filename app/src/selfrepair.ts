@@ -110,7 +110,7 @@ function applyAction(a: RepairAction): string {
     }
     case "clear_key": {
       const key = String(a.key || "");
-      if (!key.startsWith("eluntra_") || key === "eluntra_keys" || key === ERR_KEY) {
+      if (!key.startsWith("eluntra_") || key === "eluntra_keys" || key === "eluntra_customs" || key === ERR_KEY) {
         return "保存データの消去は安全のため見送りました";
       }
       localStorage.removeItem(key);
@@ -171,7 +171,7 @@ export async function runSelfRepair(auto = false): Promise<void> {
       "使える操作は次の5種だけです。\n" +
       "- {\"type\":\"backup_sessions\"} 会話のバックアップを作る\n" +
       "- {\"type\":\"drop_session\",\"index\":数値} 壊れている会話を削除する（sessionTitlesの順番のindex）\n" +
-      "- {\"type\":\"clear_key\",\"key\":\"eluntra_で始まるキー名\"} 保存データを消去する（eluntra_keysは絶対禁止）\n" +
+      "- {\"type\":\"clear_key\",\"key\":\"eluntra_で始まるキー名\"} 保存データを消去する（eluntra_keysとeluntra_customsは絶対禁止）\n" +
       "- {\"type\":\"reset_conf\"} 設定を初期化する（キーは保持される）\n" +
       "- {\"type\":\"reload\"} ページを再読み込みする\n" +
       "対処が不要なら actions は空配列にしてください。状態が壊れていそうな場合は、最初に backup_sessions を入れてください。\n\n" +
