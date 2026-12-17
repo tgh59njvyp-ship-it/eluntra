@@ -1,3 +1,12 @@
+# Eluntra（v8.1.3・作り直し版）
+
+## v8.1.3 の変更（Codex / Claude Code フィンガープリント）
+- Codex識別時に、中継サーバーが session-id / x-codex-window-id（UUID）と OpenAI-Beta: responses=experimental も付けるようにした。Sub2API系（Xingchi等）の codex_cli_only フィンガープリント判定はUAだけでは通らず、これらが必須のため。
+- Claude Code識別時は X-App: cli と anthropic-beta: claude-code-20250219 を付ける。
+- Codex識別のResponses送信で、システムプロンプトが空でも instructions に中立文を入れる（Codex CLIは常に送るため。無いと上流で弾かれる接続先がある）。
+
+---
+
 # Eluntra（v8.1.2・作り直し版）
 
 ## v8.1.2 の変更（モデル未選択の送信ガード）

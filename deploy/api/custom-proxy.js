@@ -27,7 +27,7 @@ function corsHeaders(origin) {
     "Access-Control-Allow-Origin": origin || "*",
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
     "Access-Control-Allow-Headers":
-      "authorization, content-type, accept, x-target-url, x-api-key, anthropic-version, anthropic-dangerous-direct-browser-access, x-ua, x-ua-originator, x-ua-version",
+      "authorization, content-type, accept, x-target-url, x-api-key, anthropic-version, anthropic-dangerous-direct-browser-access, x-ua, x-ua-originator, x-ua-version, x-ua-codex-fingerprint, x-ua-claude-fingerprint",
     "Access-Control-Max-Age": "86400",
     Vary: "Origin",
   };
@@ -182,6 +182,18 @@ export default async function handler(req, res) {
     if (originator) headers["originator"] = originator;
     const version = String(req.headers["x-ua-version"] || "").replace(/[\r\n]/g, "").slice(0, 40);
     if (version) headers["version"] = version;
+    // Codex CLI のフィンガープリント（Sub2API系 codex_cli_only 判定対策）
+    if (req.headers["x-ua-codex-fingerprint"]) {
+      const sessionId = crypto.randomUUID();
+      headers["session-id"] = sessionId;
+      headers["x-codex-window-id"] = `${sessionId}:0`;
+      headers["openai-beta"] = "responses=experimental";
+    }
+    // Claude Code のフィンガープリント
+    if (req.headers["x-ua-claude-fingerprint"]) {
+      headers["x-app"] = "cli";
+      headers["anthropic-beta"] = "claude-code-20250219";
+    }
   }
 
   let upstream;

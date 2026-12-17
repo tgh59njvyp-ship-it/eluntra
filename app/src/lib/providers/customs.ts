@@ -42,6 +42,12 @@ export function identityHeaders(entry: CustomEntry | undefined): Record<string, 
   if (customIdentity(entry) === "codex") {
     h["x-ua-originator"] = "codex_cli_rs";
     h["x-ua-version"] = CODEX_VERSION;
+    // Sub2API系の codex_cli_only フィンガープリント判定（session-id / x-codex-window-id 必須）対策。
+    // 実ヘッダーは中継サーバー側で付ける
+    h["x-ua-codex-fingerprint"] = "1";
+  }
+  if (customIdentity(entry) === "claude") {
+    h["x-ua-claude-fingerprint"] = "1";
   }
   return h;
 }

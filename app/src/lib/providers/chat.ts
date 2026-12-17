@@ -437,7 +437,9 @@ function responsesBody(p: ProviderDef, model: string, history: ChatMessage[], st
   const body: Record<string, unknown> = { model, input, store: false };
   if (stream) body.stream = true;
   const sys = systemText(p, effort);
+  // Codex CLI は常に instructions を送る。無いと上流で弾かれる接続先があるため、空なら中立文を入れる
   if (sys) body.instructions = sys;
+  else if (codex) body.instructions = "You are a helpful assistant.";
   if (codex) {
     body.tools = [];
     body.tool_choice = "auto";
