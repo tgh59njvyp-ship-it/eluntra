@@ -1,9 +1,11 @@
 // Eluntra カスタムプロバイダー専用中継（Vercel Node Function）
-// カスタムプロバイダーは任意のOpenAI互換ホストへつなぐため、許可リスト方式の
+// カスタムプロバイダーは任意のホストへつなぐため、許可リスト方式の
 // /api/proxy では扱えない。ここでは宛先を限定せず、代わりにSSRFガードで
 // 内部ネットワーク宛てを遮断する。通信はこのサーバー経由になるため、
 // 接続先がCORSを許可していなくてもブラウザから使える。
-// キー（Authorization）はそのまま接続先へ渡すだけで、保存・記録はしない。
+// キー（Authorization / x-api-key）はそのまま接続先へ渡すだけで、保存・記録はしない。
+// クライアント識別（x-ua 系ヘッダー）が指定されたら、User-Agent等をここで付ける
+// （ブラウザはUser-Agentを変更できないため）。
 // Node ランタイムなのは、ホスト名のDNS解決結果まで検証するため。
 import { lookup } from "node:dns/promises";
 import { Readable } from "node:stream";
@@ -11,13 +13,21 @@ import { Readable } from "node:stream";
 export const config = { runtime: "nodejs" };
 
 const MAX_BODY_BYTES = 10 * 1024 * 1024; // 10MB
-const FORWARD_REQ_HEADERS = ["authorization", "content-type", "accept"];
+const FORWARD_REQ_HEADERS = [
+  "authorization",
+  "content-type",
+  "accept",
+  "x-api-key",
+  "anthropic-version",
+  "anthropic-dangerous-direct-browser-access",
+];
 
 function corsHeaders(origin) {
   return {
     "Access-Control-Allow-Origin": origin || "*",
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-    "Access-Control-Allow-Headers": "authorization, content-type, accept, x-target-url",
+    "Access-Control-Allow-Headers":
+      "authorization, content-type, accept, x-target-url, x-api-key, anthropic-version, anthropic-dangerous-direct-browser-access, x-ua, x-ua-originator, x-ua-version",
     "Access-Control-Max-Age": "86400",
     Vary: "Origin",
   };
@@ -156,7 +166,23 @@ export default async function handler(req, res) {
     const v = req.headers[name];
     if (typeof v === "string" && v) headers[name] = v;
   }
-  headers["user-agent"] = "Eluntra/6.4 (+https://eluntra.vercel.app)";
+  headers["user-agent"] = "Eluntra/8.1 (+https://eluntra.vercel.app)";
+  // クライアント識別：User-Agent / originator / version をサーバー側で付ける
+  const uaRaw = req.headers["x-ua"];
+  if (typeof uaRaw === "string" && uaRaw) {
+    let ua = "";
+    try {
+      ua = decodeURIComponent(uaRaw);
+    } catch {
+      ua = uaRaw;
+    }
+    ua = ua.replace(/[\r\n]/g, "").slice(0, 300);
+    if (ua) headers["user-agent"] = ua;
+    const originator = String(req.headers["x-ua-originator"] || "").replace(/[\r\n]/g, "").slice(0, 80);
+    if (originator) headers["originator"] = originator;
+    const version = String(req.headers["x-ua-version"] || "").replace(/[\r\n]/g, "").slice(0, 40);
+    if (version) headers["version"] = version;
+  }
 
   let upstream;
   try {

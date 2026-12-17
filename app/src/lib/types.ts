@@ -4,6 +4,7 @@
 /** アダプターの種類。openai = OpenAI互換 Chat Completions を使う会社 */
 export type AdapterKind =
   | "openai"
+  | "responses"
   | "gemini"
   | "anthropic"
   | "cohere"
@@ -49,6 +50,8 @@ export interface ProviderDef {
   local?: boolean;
   /** カスタムプロバイダー用：Vercelバックエンド（/api/custom-proxy）経由で通信し、CORS制限を回避する */
   backendProxy?: boolean;
+  /** カスタムプロバイダーの場合、その定義（形式・識別） */
+  custom?: CustomEntry;
   noKey?: boolean;
   vision?: boolean;
   reasoning?: boolean;
@@ -122,12 +125,25 @@ export interface ModelMeta {
   note?: string;
 }
 
+/** カスタムプロバイダーのAPI形式 */
+export type CustomFormat = "openai" | "responses" | "anthropic";
+/** クライアント識別（User-Agent偽装の種類） */
+export type Identity = "none" | "codex" | "claude" | "custom";
+
 /** ユーザーが自分で作るカスタムプロバイダー（キーを含む。ログイン中はアカウント同期の対象） */
 export interface CustomEntry {
   id: string;
   name: string;
   base: string;
   key: string;
+  /** API形式（省略時は openai。旧データ互換） */
+  format?: CustomFormat;
+  /** クライアント識別（省略時は none。旧データ互換） */
+  identity?: Identity;
+  /** identity が custom のときに送るUser-Agent */
+  customUa?: string;
+  /** 初期モデルID（任意。一覧取得で更新できる） */
+  defModel?: string;
 }
 
 export interface TestResult {

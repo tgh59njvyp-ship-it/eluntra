@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { customFormat, formatLabel, identityLabel, normalizeCustomBase } from "./providers/customs";
 import { PROVIDERS } from "./providers/registry";
 import type { AppConfig, ChatSession, CustomEntry, ModelMeta, Note, ProviderDef } from "./types";
 
@@ -250,20 +251,28 @@ export const CUSTOM_MODELS_NOTE =
 /** カスタムエントリから実行時に使う ProviderDef を合成する */
 export function customDef(entry: CustomEntry): ProviderDef {
   const name = (entry.name || "").trim() || "カスタム";
+  const format = customFormat(entry);
+  // OpenAI互換は従来どおり入力どおりのベースを使う（ルート直下にAPIがある接続先を壊さないため）。
+  // Responses / Anthropic互換は /v1 ルート前提で正規化する（空パスなら /v1 を補う）
+  const base = format === "openai"
+    ? (entry.base || "").trim().replace(/\/+$/, "")
+    : normalizeCustomBase(entry.base) || (entry.base || "").trim().replace(/\/+$/, "");
   return {
     id: entry.id,
     name,
     mono: name.slice(0, 2),
     color: "#5B7C99",
-    kind: "openai",
-    base: entry.base,
+    kind: format === "anthropic" ? "anthropic" : format === "responses" ? "responses" : "openai",
+    base,
     keyUrl: "",
     keyHint: "",
-    models: [],
-    defaultModel: "",
+    models: entry.defModel ? [entry.defModel] : [],
+    defaultModel: entry.defModel || "",
     vision: true,
     reasoning: true,
     backendProxy: true,
+    custom: entry,
+    note: `${base || "ベースURL未入力"}（${formatLabel(format)}・${identityLabel(entry)}）`,
     modelsNote: CUSTOM_MODELS_NOTE,
   };
 }
@@ -310,7 +319,11 @@ export function joinKeyFields(pid: string, values: Record<string, string>): stri
 /** その会社の実効ベースURL（Cloudflare/ローカル/Azure等の置換を含む） */
 export function effectiveBase(pid: string): string {
   const entry = customEntryOf(pid);
-  if (entry) return (entry.base || "").trim().replace(/\/+$/, "");
+  if (entry) {
+    return customFormat(entry) === "openai"
+      ? (entry.base || "").trim().replace(/\/+$/, "")
+      : normalizeCustomBase(entry.base) || (entry.base || "").trim().replace(/\/+$/, "");
+  }
   const p = PROVIDERS.find((x) => x.id === pid);
   if (!p) return "";
   const vals = keyFieldsOf(pid, state.keys[pid] || "");

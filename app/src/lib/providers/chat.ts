@@ -1,6 +1,7 @@
 import { effectiveBase, effectiveToken, getState, isCustomId, keyFieldsOf, update, type ModelFlag } from "../store";
 import type { ChatMessage, Effort, ProviderDef, SourceLink, TestResult } from "../types";
 import { signRequest } from "./bedrock";
+import { customIdentity, identityHeaders } from "./customs";
 import { apiFetch, fetchWithTimeout, friendlyError, proxyEnabled, readSse, setRouteOverride, throwHttpError, UserError, type RouteMode } from "./transport";
 
 /**
@@ -134,7 +135,7 @@ async function streamOpenAI(p: ProviderDef, model: string, history: ChatMessage[
   };
   if (!samplingRestricted(p, model)) body.temperature = getState().conf.temp;
   const path = p.chatPath || "/chat/completions";
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  const headers: Record<string, string> = { "Content-Type": "application/json", ...identityHeaders(p.custom) };
   if (key) headers.Authorization = `Bearer ${key}`;
   const res = await fetchWithTimeout(`${base}${path}`, { method: "POST", headers, body: JSON.stringify(body) }, 90000, signal, routeModeOf(p));
   if (!res.ok) await throwHttpError(res, p);
@@ -158,7 +159,7 @@ async function completeOpenAI(p: ProviderDef, model: string, history: ChatMessag
   };
   if (!samplingRestricted(p, model)) body.temperature = getState().conf.temp;
   const path = p.chatPath || "/chat/completions";
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  const headers: Record<string, string> = { "Content-Type": "application/json", ...identityHeaders(p.custom) };
   if (key) headers.Authorization = `Bearer ${key}`;
   const res = await fetchWithTimeout(`${base}${path}`, { method: "POST", headers, body: JSON.stringify(body) }, 90000, signal, routeModeOf(p));
   if (!res.ok) await throwHttpError(res, p);
@@ -284,33 +285,217 @@ async function completeAnthropic(p: ProviderDef, model: string, history: ChatMes
     }
     return { role: m.role, content: textWithAttachments(m) };
   });
+  const isCustom = !!p.custom;
   const body: Record<string, unknown> = {
     model,
     messages: msgs,
-    max_tokens: budget + 4096,
+    max_tokens: isCustom ? 8192 : budget + 4096,
   };
   // 拡張思考が有効な間、Anthropic API は temperature の併記を 400 で拒否する
-  // （temperature は 1 以外を指定できない）。思考オフのときだけ temperature を送る
-  if (effort !== "low") body.thinking = { type: "enabled", budget_tokens: budget };
+  // （temperature は 1 以外を指定できない）。思考オフのときだけ temperature を送る。
+  // カスタム（Anthropic互換の中継先）は思考パラメータの対応がまちまちなので送らない
+  if (!isCustom && effort !== "low") body.thinking = { type: "enabled", budget_tokens: budget };
   else body.temperature = getState().conf.temp;
   const sys = systemText(p, effort);
   if (sys) body.system = sys;
-  const res = await fetchWithTimeout(`${p.base}/messages`, {
+  const base = isCustom ? effectiveBase(p.id) : p.base;
+  if (isCustom && !base) throw missingBaseError(p);
+  const res = await fetchWithTimeout(`${base}/messages`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       "x-api-key": key,
+      ...(isCustom && key ? { Authorization: `Bearer ${key}` } : {}),
       "anthropic-version": "2023-06-01",
       "anthropic-dangerous-direct-browser-access": "true",
+      ...identityHeaders(p.custom),
     },
     body: JSON.stringify(body),
-  });
+  }, 90000, undefined, routeModeOf(p));
   if (!res.ok) await throwHttpError(res, p);
   const j = (await res.json()) as { content?: Array<{ type?: string; text?: string }> };
   const text = (j.content || []).filter((c) => c.type === "text").map((c) => c.text || "").join("");
   if (!text) throw new Error("応答が空でした");
   onDelta?.(text);
   return { text };
+}
+
+
+/** Anthropic互換カスタムのストリーミング（任意のベースURL・識別対応） */
+async function streamAnthropicCustom(p: ProviderDef, model: string, history: ChatMessage[], onDelta: OnDelta, signal?: AbortSignal): Promise<ChatResult> {
+  const key = effectiveToken(p.id);
+  const base = effectiveBase(p.id);
+  if (!base) throw missingBaseError(p);
+  const effort = getState().conf.effort;
+  const msgs = mergedHistory(history).map((m) => {
+    if (m.role === "user" && p.vision && (m.attachments || []).some((a) => a.kind === "image")) {
+      const blocks: Array<Record<string, unknown>> = [{ type: "text", text: textWithAttachments(m) }];
+      (m.attachments || [])
+        .filter((a) => a.kind === "image")
+        .forEach((im) => {
+          blocks.push({
+            type: "image",
+            source: { type: "base64", media_type: im.mime || "image/png", data: (im.dataUrl || "").split(",")[1] || "" },
+          });
+        });
+      return { role: m.role, content: blocks };
+    }
+    return { role: m.role, content: textWithAttachments(m) };
+  });
+  const body: Record<string, unknown> = {
+    model,
+    messages: msgs,
+    max_tokens: 8192,
+    stream: true,
+    temperature: getState().conf.temp,
+  };
+  const sys = systemText(p, effort);
+  if (sys) body.system = sys;
+  const res = await fetchWithTimeout(`${base}/messages`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-api-key": key,
+      ...(key ? { Authorization: `Bearer ${key}` } : {}),
+      "anthropic-version": "2023-06-01",
+      "anthropic-dangerous-direct-browser-access": "true",
+      ...identityHeaders(p.custom),
+    },
+    body: JSON.stringify(body),
+  }, 90000, signal, routeModeOf(p));
+  if (!res.ok) await throwHttpError(res, p);
+  const ct = res.headers.get("content-type") || "";
+  if (!ct.includes("text/event-stream")) {
+    const j = (await res.json()) as { content?: Array<{ type?: string; text?: string }> };
+    const text = (j.content || []).filter((c) => c.type === "text").map((c) => c.text || "").join("");
+    if (!text) throw new Error("応答が空でした");
+    onDelta(text);
+    return { text };
+  }
+  let streamErr = "";
+  const text = await readSse(
+    res,
+    (j: { type?: string; delta?: { type?: string; text?: string }; error?: { message?: string } }) => {
+      if (j.type === "error") streamErr = j.error?.message || "応答が中断されました";
+      return j.type === "content_block_delta" && j.delta?.type === "text_delta" ? j.delta.text || "" : "";
+    },
+    onDelta,
+  );
+  if (!text && streamErr) {
+    throw new UserError(`応答が中断されました。対処：モデルと接続設定を確認してください。（詳細：${streamErr.slice(0, 160)}）`);
+  }
+  if (!text) throw new Error("応答が空でした");
+  return { text };
+}
+
+/* ---------- OpenAI Responses形式（カスタム） ---------- */
+
+function responsesBody(p: ProviderDef, model: string, history: ChatMessage[], stream: boolean): Record<string, unknown> {
+  const effort = getState().conf.effort;
+  const codex = !!p.custom && customIdentity(p.custom) === "codex";
+  const images = lastUserImages(history);
+  const input = history.map((m, idx) => {
+    const text = textWithAttachments(m);
+    const imgs = m.role === "user" && idx === history.length - 1 && images.length && p.vision ? images : [];
+    if (codex) {
+      // Codex CLI が送る形に寄せる（型付き input アイテム）
+      return {
+        type: "message",
+        role: m.role,
+        content: [
+          { type: m.role === "user" ? "input_text" : "output_text", text },
+          ...imgs.map((im) => ({ type: "input_image", image_url: im.dataUrl || "" })),
+        ],
+      };
+    }
+    if (imgs.length) {
+      return {
+        role: m.role,
+        content: [
+          { type: "input_text", text },
+          ...imgs.map((im) => ({ type: "input_image", image_url: im.dataUrl || "" })),
+        ],
+      };
+    }
+    return { role: m.role, content: text };
+  });
+  const body: Record<string, unknown> = { model, input, store: false };
+  if (stream) body.stream = true;
+  const sys = systemText(p, effort);
+  if (sys) body.instructions = sys;
+  if (codex) {
+    body.tools = [];
+    body.tool_choice = "auto";
+    body.parallel_tool_calls = true;
+  }
+  if (effort === "low") body.reasoning = { effort: "low" };
+  else if (effort === "high" || effort === "super") body.reasoning = { effort: "high" };
+  return body;
+}
+
+async function streamResponses(p: ProviderDef, model: string, history: ChatMessage[], onDelta: OnDelta, signal?: AbortSignal): Promise<ChatResult> {
+  const key = effectiveToken(p.id);
+  const base = effectiveBase(p.id);
+  if (!base) throw missingBaseError(p);
+  const headers: Record<string, string> = { "Content-Type": "application/json", ...identityHeaders(p.custom) };
+  if (key) headers.Authorization = `Bearer ${key}`;
+  const res = await fetchWithTimeout(`${base}/responses`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(responsesBody(p, model, history, true)),
+  }, 90000, signal, routeModeOf(p));
+  if (!res.ok) await throwHttpError(res, p);
+  const ct = res.headers.get("content-type") || "";
+  if (!ct.includes("text/event-stream")) {
+    const text = responsesJsonText(await res.json(), p);
+    onDelta(text);
+    return { text };
+  }
+  let streamErr = "";
+  const text = await readSse(
+    res,
+    (j: { type?: string; delta?: string; error?: { message?: string }; response?: { error?: { message?: string } } }) => {
+      if (j.type === "error" || j.type === "response.failed" || j.type === "response.incomplete") {
+        streamErr = j.error?.message || j.response?.error?.message || "応答が中断されました";
+      }
+      return j.type === "response.output_text.delta" || j.type === "response.refusal.delta" ? j.delta || "" : "";
+    },
+    onDelta,
+  );
+  if (!text && streamErr) {
+    throw new UserError(`応答が中断されました。対処：モデルと接続設定を確認してください。（詳細：${streamErr.slice(0, 160)}）`);
+  }
+  if (!text) throw new Error("応答が空でした");
+  return { text };
+}
+
+function responsesJsonText(j: unknown, p: ProviderDef): string {
+  const obj = j as {
+    output_text?: string;
+    output?: Array<{ content?: Array<{ text?: string; refusal?: string }> }>;
+    error?: { message?: string };
+  };
+  if (obj.error?.message) throw new UserError(friendlyError(400, JSON.stringify(obj), p));
+  const text =
+    obj.output_text ||
+    (obj.output || []).flatMap((item) => item.content || []).map((c) => c.text || c.refusal || "").join("");
+  if (!text) throw new Error("応答が空でした");
+  return text;
+}
+
+async function completeResponses(p: ProviderDef, model: string, history: ChatMessage[], signal?: AbortSignal): Promise<ChatResult> {
+  const key = effectiveToken(p.id);
+  const base = effectiveBase(p.id);
+  if (!base) throw missingBaseError(p);
+  const headers: Record<string, string> = { "Content-Type": "application/json", ...identityHeaders(p.custom) };
+  if (key) headers.Authorization = `Bearer ${key}`;
+  const res = await fetchWithTimeout(`${base}/responses`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(responsesBody(p, model, history, false)),
+  }, 90000, signal, routeModeOf(p));
+  if (!res.ok) await throwHttpError(res, p);
+  return { text: responsesJsonText(await res.json(), p) };
 }
 
 /* ---------- Cohere ---------- */
@@ -436,6 +621,8 @@ export function completeChat(p: ProviderDef, model: string, history: ChatMessage
     case "gemini":
     case "vertex":
       return completeVertexOrGemini(p, model, history);
+    case "responses":
+      return completeResponses(p, model, history, signal);
     case "anthropic":
       return completeAnthropic(p, model, history);
     case "cohere":
@@ -491,6 +678,15 @@ export function streamChat(p: ProviderDef, model: string, history: ChatMessage[]
     case "github":
     case "perplexity":
       return streamOpenAI(p, model, history, onDelta, signal);
+    case "responses":
+      return streamResponses(p, model, history, onDelta, signal);
+    case "anthropic":
+      if (p.custom) return streamAnthropicCustom(p, model, history, onDelta, signal);
+      return (async () => {
+        const r = await completeChat(p, model, history, signal);
+        onDelta(r.text);
+        return r;
+      })();
     case "gemini":
       return streamGemini(p, model, history, onDelta, signal);
     default:
@@ -549,6 +745,18 @@ function modelsRequest(p: ProviderDef): Promise<Response> {
   const key = effectiveToken(p.id);
   const base = effectiveBase(p.id);
   if (p.backendProxy && !base) return Promise.reject(missingBaseError(p));
+  if (p.custom) {
+    const headers: Record<string, string> = { ...identityHeaders(p.custom) };
+    if (p.kind === "anthropic") {
+      headers["x-api-key"] = key;
+      if (key) headers.Authorization = `Bearer ${key}`;
+      headers["anthropic-version"] = "2023-06-01";
+      headers["anthropic-dangerous-direct-browser-access"] = "true";
+      return apiFetch(`${base}/models?limit=1000`, { headers }, routeModeOf(p));
+    }
+    if (key) headers.Authorization = `Bearer ${key}`;
+    return apiFetch(`${base}/models`, { headers }, routeModeOf(p));
+  }
   if (p.kind === "gemini") return apiFetch(`${p.base}/models?key=${encodeURIComponent(key)}`);
   if (p.kind === "anthropic") {
     return apiFetch(`${p.base}/models`, {

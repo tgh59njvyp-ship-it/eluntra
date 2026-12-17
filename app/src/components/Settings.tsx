@@ -7,14 +7,19 @@ import {
 import { CONNECTORS, testConnector } from "../lib/connectors/registry";
 import { supabaseCreds } from "../lib/connectors/supabase";
 import { fetchModels, testConnection } from "../lib/providers/chat";
+import {
+  CUSTOM_PRESETS, customFormat, customIdentity, formatLabel, identityLabel, identityUa, normalizeCustomBase,
+  type CustomPreset,
+} from "../lib/providers/customs";
 import { PROVIDERS } from "../lib/providers/registry";
 
 import {
   customDef, getState, joinKeyFields, keyFieldsOf, keyStateLabel, keyStateOf, newCustomId, providerDefOf, resetAllData, update, useStore,
 } from "../lib/store";
-import type { CustomEntry, ProviderDef } from "../lib/types";
+import type { CustomEntry, CustomFormat, Identity, ProviderDef } from "../lib/types";
 import { ConnectorTile, Icon, ProviderTile } from "./icons";
 import { MigrateSection } from "./MigrateSection";
+import { ModelPicker } from "./ModelPicker";
 
 interface Props {
   open: boolean;
@@ -155,7 +160,15 @@ function ProviderItem({ p, toast }: { p: ProviderDef; toast: (m: string) => void
 function CustomItem({ entry, toast, defaultExpanded = false }: { entry: CustomEntry; toast: (m: string) => void; defaultExpanded?: boolean }) {
   const stateKind = useStore((s) => keyStateOf(entry.id));
   const [expanded, setExpanded] = useState(defaultExpanded);
-  const [draft, setDraft] = useState({ name: entry.name, base: entry.base, key: entry.key });
+  const [draft, setDraft] = useState({
+    name: entry.name,
+    base: entry.base,
+    key: entry.key,
+    format: customFormat(entry) as CustomFormat,
+    identity: customIdentity(entry) as Identity,
+    customUa: entry.customUa || "",
+    defModel: entry.defModel || "",
+  });
   const [showSecret, setShowSecret] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testMsg, setTestMsg] = useState<{ ok: boolean; msg: string } | null>(null);
@@ -167,6 +180,10 @@ function CustomItem({ entry, toast, defaultExpanded = false }: { entry: CustomEn
       name: draft.name.trim() || entry.name || "カスタム",
       base: draft.base.trim(),
       key: draft.key.trim(),
+      format: draft.format,
+      identity: draft.identity,
+      customUa: draft.customUa.trim() || undefined,
+      defModel: draft.defModel.trim() || undefined,
     };
     update({
       customs: st.customs.map((c) => (c.id === entry.id ? next : c)),
@@ -237,6 +254,7 @@ function CustomItem({ entry, toast, defaultExpanded = false }: { entry: CustomEn
           <br />
           <span className="st" style={{ color: stateKind === "ok" ? "var(--success)" : "var(--text-3)" }}>
             {keyStateLabel(entry.id)}
+            {` ・ ${formatLabel(customFormat(entry))} ・ ${identityLabel(entry)}`}
             {entry.base ? ` ・ ${entry.base}` : ""}
           </span>
         </span>
@@ -245,7 +263,7 @@ function CustomItem({ entry, toast, defaultExpanded = false }: { entry: CustomEn
       {expanded && (
         <div className="prov-body">
           <p className="set-desc">
-            OpenAI互換エンドポイントへの接続です。通信はEluntraのサーバー経由で中継するため、ブラウザからの直接アクセス（CORS）を許可していない接続先でも使えます。
+            自分で追加する接続先です。形式はOpenAI互換・Responses・Anthropic互換から選べます。通信はEluntraのサーバー経由で中継するため、ブラウザからの直接アクセス（CORS）を許可していない接続先でも使え、クライアント識別（User-Agent偽装）も中継時に付けられます。
           </p>
           <div className="field">
             <label htmlFor={`custom-name-${entry.id}`}>名前</label>
@@ -270,7 +288,71 @@ function CustomItem({ entry, toast, defaultExpanded = false }: { entry: CustomEn
               onChange={(e) => setDraft({ ...draft, base: e.target.value })}
               autoComplete="off"
             />
-            <div className="hint">OpenAI互換エンドポイントのURL（末尾の /v1 まで）</div>
+            <div className="hint">
+              {draft.format === "openai"
+                ? "エンドポイントのURL（末尾の /v1 まで。入力どおりに使います）"
+                : normalizeCustomBase(draft.base)
+                  ? `APIルートとして ${normalizeCustomBase(draft.base)} を使います`
+                  : "https のURLを入力してください（末尾の /v1 は省略できます）"}
+            </div>
+          </div>
+          <div className="field">
+            <label htmlFor={`custom-format-${entry.id}`}>API形式</label>
+            <select
+              id={`custom-format-${entry.id}`}
+              className="text-input"
+              value={draft.format}
+              onChange={(e) => setDraft({ ...draft, format: e.target.value as CustomFormat })}
+            >
+              <option value="openai">OpenAI互換（/chat/completions）</option>
+              <option value="responses">Responses（/responses）</option>
+              <option value="anthropic">Anthropic互換（/messages）</option>
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor={`custom-identity-${entry.id}`}>クライアント識別（User-Agent）</label>
+            <select
+              id={`custom-identity-${entry.id}`}
+              className="text-input"
+              value={draft.identity}
+              onChange={(e) => setDraft({ ...draft, identity: e.target.value as Identity })}
+            >
+              <option value="none">なし（Eluntraとして送る）</option>
+              <option value="codex">Codex CLI（codex_cli_rs）</option>
+              <option value="claude">Claude Code（claude-cli）</option>
+              <option value="custom">カスタムUser-Agent</option>
+            </select>
+            <div className="hint">
+              {identityUa({ ...entry, identity: draft.identity, customUa: draft.customUa })
+                ? `送信時のUser-Agent：${identityUa({ ...entry, identity: draft.identity, customUa: draft.customUa })}${draft.identity === "codex" ? "（originator / version ヘッダーも付けます）" : ""}`
+                : "クライアントを固定している接続先では、対応する識別を選ぶと通ることがあります。"}
+            </div>
+          </div>
+          {draft.identity === "custom" && (
+            <div className="field">
+              <label htmlFor={`custom-ua-${entry.id}`}>User-Agent</label>
+              <input
+                id={`custom-ua-${entry.id}`}
+                className="key-input"
+                type="text"
+                placeholder="例：my-client/1.0"
+                value={draft.customUa}
+                onChange={(e) => setDraft({ ...draft, customUa: e.target.value })}
+                autoComplete="off"
+              />
+            </div>
+          )}
+          <div className="field">
+            <label htmlFor={`custom-model-${entry.id}`}>初期モデルID（任意）</label>
+            <input
+              id={`custom-model-${entry.id}`}
+              className="key-input"
+              type="text"
+              placeholder="例：gpt-6-astra（空欄なら一覧取得で選ぶ）"
+              value={draft.defModel}
+              onChange={(e) => setDraft({ ...draft, defModel: e.target.value })}
+              autoComplete="off"
+            />
           </div>
           <div className="field">
             <label htmlFor={`custom-key-${entry.id}`}>APIキー</label>
@@ -649,6 +731,7 @@ export function Settings({ open, onClose, toast, onLogoutToWelcome }: Props) {
   const loggedIn = isLoggedIn();
   const [syncMsg, setSyncMsg] = useState("");
   const [freshCustomId, setFreshCustomId] = useState<string | null>(null);
+  const [tab, setTab] = useState<"providers" | "models" | "other">("providers");
 
   const addCustom = () => {
     const st = getState();
@@ -656,6 +739,27 @@ export function Settings({ open, onClose, toast, onLogoutToWelcome }: Props) {
     const names = new Set(st.customs.map((c) => c.name));
     while (names.has(`カスタム${n}`)) n += 1;
     const entry: CustomEntry = { id: newCustomId(), name: `カスタム${n}`, base: "", key: "" };
+    update({ customs: [...st.customs, entry] });
+    setFreshCustomId(entry.id);
+  };
+
+  const addCustomPreset = (preset: CustomPreset) => {
+    const st = getState();
+    let name = preset.name;
+    if (!name || st.customs.some((c) => c.name === name)) {
+      let n = st.customs.length + 1;
+      const names = new Set(st.customs.map((c) => c.name));
+      while (names.has(`カスタム${n}`)) n += 1;
+      name = name ? `${name} ${n}` : `カスタム${n}`;
+    }
+    const entry: CustomEntry = {
+      id: newCustomId(),
+      name,
+      base: preset.base,
+      key: "",
+      format: preset.format,
+      identity: preset.identity,
+    };
     update({ customs: [...st.customs, entry] });
     setFreshCustomId(entry.id);
   };
@@ -670,13 +774,41 @@ export function Settings({ open, onClose, toast, onLogoutToWelcome }: Props) {
       <section className={`sheet wideSheet${open ? " on" : ""}`} aria-hidden={!open}>
         <div className="sheet-head">
           <h2>設定</h2>
-          <span className="pill-state">現在の版：v8.0.0</span>
+          <span className="pill-state">現在の版：v8.1.0</span>
           <button type="button" className="iconbtn" onClick={onClose} aria-label="閉じる">
             <Icon name="x" />
           </button>
         </div>
+        <div className="set-tabs" role="tablist" aria-label="設定タブ">
+          <button type="button" role="tab" aria-selected={tab === "providers"} className={`set-tab${tab === "providers" ? " on" : ""}`} onClick={() => setTab("providers")}>
+            プロバイダー
+          </button>
+          <button type="button" role="tab" aria-selected={tab === "models"} className={`set-tab${tab === "models" ? " on" : ""}`} onClick={() => setTab("models")}>
+            モデル
+          </button>
+          <button type="button" role="tab" aria-selected={tab === "other"} className={`set-tab${tab === "other" ? " on" : ""}`} onClick={() => setTab("other")}>
+            その他
+          </button>
+        </div>
         <div className="sheet-body">
-          <div className="set-sec">アカウント</div>
+          {tab === "models" && (
+            <>
+              <p className="set-desc" style={{ marginTop: 0 }}>
+                ここで選んだモデルは、上部のモデル切替にそのまま反映されます。プロバイダーを選ぶと、その会社のモデル一覧から選べます。
+              </p>
+              <ModelPicker
+                active={open && tab === "models"}
+                toast={toast}
+                onChoose={(pid, model) => {
+                  const name = providerDefOf(pid)?.name ?? pid;
+                  toast(`モデル切替に反映しました：${name} / ${model}`);
+                }}
+              />
+            </>
+          )}
+          {tab === "other" && (
+            <>
+          <div className="set-sec" style={{ marginTop: 0 }}>アカウント</div>
           {loggedIn && user ? (
             <>
               <p className="set-desc">
@@ -776,14 +908,18 @@ export function Settings({ open, onClose, toast, onLogoutToWelcome }: Props) {
             <div className="hint">Eluntra Autoは、質問の種類・思考レベル・接続テストの状態から自動で選びます。選択理由は回答に表示されます。</div>
           </div>
 
-          <div className="set-sec">APIプロバイダー（30社）</div>
+            </>
+          )}
+          {tab === "providers" && (
+            <>
+          <div className="set-sec" style={{ marginTop: 0 }}>APIプロバイダー（30社）</div>
           <p className="set-desc">キーはこの端末に保存され、ログイン中はあなたのSupabaseアカウントの専用領域にも同期され、ログインした端末へ引き継がれます。複数社のキーを入れておくと、Eluntra Autoや自動フォールバックで使い分けられます。</p>
           {PROVIDERS.map((p) => (
             <ProviderItem key={`${open}-${p.id}`} p={p} toast={toast} />
           ))}
 
           <div className="set-sec">カスタムプロバイダー</div>
-          <p className="set-desc">OpenAI互換の接続先を、何件でも自分で追加できます。名前は自由に付けられます。通信はEluntraのサーバー経由で中継するため、CORSを許可していない接続先でも使えます。URLとキーはこの端末に保存され、ログイン中はアカウントにも同期されます。</p>
+          <p className="set-desc">自分の接続先を何件でも追加できます。形式はOpenAI互換・Responses・Anthropic互換から選べ、クライアント識別（User-Agent偽装）も付けられます。通信はEluntraのサーバー経由で中継するため、CORSを許可していない接続先でも使えます。URLとキーはこの端末に保存され、ログイン中はアカウントにも同期されます。</p>
           {customs.length === 0 && (
             <p className="set-desc">まだありません。「追加」から自分の接続先を作れます。</p>
           )}
@@ -799,8 +935,16 @@ export function Settings({ open, onClose, toast, onLogoutToWelcome }: Props) {
             <button type="button" className="btn secondary sm" onClick={addCustom}>
               ＋ カスタムを追加
             </button>
+            {CUSTOM_PRESETS.map((preset) => (
+              <button key={preset.label} type="button" className="btn ghost sm" onClick={() => addCustomPreset(preset)}>
+                {preset.label}で追加
+              </button>
+            ))}
           </div>
-
+            </>
+          )}
+          {tab === "other" && (
+            <>
           <div className="set-sec">コネクタ（17種）</div>
           <p className="set-desc">「接続」を押すとログイン画面でつなぐ方式が基本です。GitHubはデバイスフローに対応していますが、GitHubアプリ側で有効化が必要です。その他のサービスは各サービスの開発者画面でのアプリ登録（1回限り）が済むまで「準備中」と表示します。トークンで接続できるもの（GitHub / YouTube / Notion / Slack / Discord の5種と Supabase）は、各行の「トークンで接続（上級者向け）」から従来どおり使えます。Supabaseを接続すると、エージェントがデータベース操作や認証ユーザー管理を行えます。接続情報はこの端末に保存され、ログイン中はアカウントにも同期されます。</p>
           {CONNECTORS.map((c) => (
@@ -843,6 +987,8 @@ export function Settings({ open, onClose, toast, onLogoutToWelcome }: Props) {
           <p className="set-desc" style={{ marginTop: 18 }}>
             現在のプロバイダーは {conf.provider === "auto" ? "Eluntra Auto" : providerDefOf(conf.provider)?.name ?? "（未設定）"} です。
           </p>
+            </>
+          )}
         </div>
       </section>
     </>
