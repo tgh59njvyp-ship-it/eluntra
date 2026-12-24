@@ -34,7 +34,7 @@ export function Sidebar({ open, onClose, onNew, onOpenSettings, onSelect }: Prop
       <aside className={`sidebar${open ? " open" : ""}`}>
         <div className="side-head">
           <span className="logo">Eluntra</span>
-          <span className="pill-state">v8.1.3</span>
+          <span className="pill-state">v8.2.0</span>
         </div>
         <div className="logo-sub">30社のAIを、自分のキーで使うチャット</div>
         <div className="side-actions">

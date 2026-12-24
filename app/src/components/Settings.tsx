@@ -775,7 +775,7 @@ export function Settings({ open, onClose, toast, onLogoutToWelcome }: Props) {
       <section className={`sheet wideSheet${open ? " on" : ""}`} aria-hidden={!open}>
         <div className="sheet-head">
           <h2>設定</h2>
-          <span className="pill-state">現在の版：v8.1.3</span>
+          <span className="pill-state">現在の版：v8.2.0</span>
           <button type="button" className="iconbtn" onClick={onClose} aria-label="閉じる">
             <Icon name="x" />
           </button>
@@ -795,7 +795,7 @@ export function Settings({ open, onClose, toast, onLogoutToWelcome }: Props) {
           {tab === "models" && (
             <>
               <p className="set-desc" style={{ marginTop: 0 }}>
-                ここで選んだモデルは、上部のモデル切替にそのまま反映されます。プロバイダーを選ぶと、その会社のモデル一覧から選べます。
+                ここで選んだモデルは、上部のモデル切替にそのまま反映されます。全社のモデルが並んでいて、各モデルの下にAPIの会社が出ます。「無料モデルのみ」で無料枠だけにも絞れます。
               </p>
               <ModelPicker
                 active={open && tab === "models"}
