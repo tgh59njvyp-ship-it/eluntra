@@ -256,6 +256,7 @@ export interface SyncData {
   fetchedModels?: Record<string, string[]>;
   modelFlags?: Record<string, Record<string, ModelFlag>>;
   favorites?: Record<string, string[]>;
+  switcherModels?: string[] | null;
   theme?: "light" | "dark";
 }
 
@@ -282,6 +283,7 @@ export function collect(): SyncData {
     fetchedModels: st.fetchedModels,
     modelFlags: st.modelFlags,
     favorites: st.favorites,
+    switcherModels: st.switcherModels,
     theme: st.theme,
   };
 }
@@ -362,6 +364,9 @@ export function apply(data: SyncData): void {
       if (c?.id && !local.some((l) => l.id === c.id)) merged.push(c);
     });
     update({ customs: merged });
+  }
+  if (Array.isArray(data.switcherModels) || data.switcherModels === null) {
+    if ("switcherModels" in data) update({ switcherModels: data.switcherModels });
   }
   if (data.theme === "light" || data.theme === "dark") {
     update({ theme: data.theme });

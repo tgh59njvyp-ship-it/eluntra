@@ -14,9 +14,15 @@ interface Props {
   toast: (msg: string) => void;
   /** モデルを選んだ直後に呼ばれる（シートを閉じる／トーストを出す等） */
   onChoose?: (pid: string, model: string) => void;
+  /**
+   * switch: モデル切替シート用。チェック済みのモデルだけを出し、タップで使うモデルを選ぶ。
+   * manage: 設定のモデルタブ用。チェックで「モデル切替に出すモデル」を選ぶ。
+   */
+  mode?: "switch" | "manage";
 }
 
 interface ModelEntry {
+  key: string;
   pid: string;
   provider: ProviderDef;
   model: string;
@@ -42,7 +48,8 @@ function isFreeModel(model: string, flag: string | undefined): boolean {
  * モデル名の先頭から判定した開発元のロゴ画像を付ける。
  * 選んだモデルは conf に保存され、上部のモデル切替（ピル）にそのまま反映される。
  */
-export function ModelPicker({ active, toast, onChoose }: Props) {
+export function ModelPicker({ active, toast, onChoose, mode = "switch" }: Props) {
+  const manage = mode === "manage";
   const conf = useStore((s) => s.conf);
   const customs = useStore((s) => s.customs);
   void customs;
@@ -50,6 +57,7 @@ export function ModelPicker({ active, toast, onChoose }: Props) {
   void fetchedModels;
   const modelFlags = useStore((s) => s.modelFlags);
   const favorites = useStore((s) => s.favorites);
+  const switcherModels = useStore((s) => s.switcherModels);
   const [query, setQuery] = useState("");
   const [onlyReady, setOnlyReady] = useState(false);
   const [onlyFree, setOnlyFree] = useState(false);
@@ -100,6 +108,7 @@ export function ModelPicker({ active, toast, onChoose }: Props) {
       const ready = keyStateOf(p.id) !== "none";
       models.forEach((model) => {
         list.push({
+          key: `${p.id}|${model}`,
           pid: p.id,
           provider: p,
           model,
@@ -123,9 +132,18 @@ export function ModelPicker({ active, toast, onChoose }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conf, favorites, modelFlags, fetchedModels, customs]);
 
+  const checkedSet = useMemo(
+    () => (switcherModels === null ? null : new Set(switcherModels)),
+    [switcherModels],
+  );
+  const isChecked = (e: ModelEntry) => checkedSet === null || checkedSet.has(e.key);
+  const checkedCount = entries.filter(isChecked).length;
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return entries.filter((e) => {
+      // 切替シートでは、チェックしたモデルだけを出す（今使っているモデルは常に出す）
+      if (!manage && checkedSet !== null && !checkedSet.has(e.key) && !e.selected) return false;
       if (onlyReady && !e.ready) return false;
       if (onlyFree && !e.free) return false;
       if (!q) return true;
@@ -136,7 +154,7 @@ export function ModelPicker({ active, toast, onChoose }: Props) {
         brand.name.toLowerCase().includes(q)
       );
     });
-  }, [entries, query, onlyReady, onlyFree]);
+  }, [entries, query, onlyReady, onlyFree, manage, checkedSet]);
 
   const visible = filtered.slice(0, MAX_ROWS);
   const freeCount = entries.filter((e) => e.free).length;
@@ -158,6 +176,17 @@ export function ModelPicker({ active, toast, onChoose }: Props) {
     update({ conf: { ...st.conf, provider: "auto" } });
     onChoose?.("auto", "");
   };
+
+  /** モデル切替に出す／出さないを切り替える */
+  const toggleChecked = (e: ModelEntry) => {
+    const all = entries.map((x) => x.key);
+    const cur = new Set(switcherModels ?? all);
+    if (cur.has(e.key)) cur.delete(e.key);
+    else cur.add(e.key);
+    update({ switcherModels: [...cur] });
+  };
+  const checkAll = () => update({ switcherModels: null });
+  const uncheckAll = () => update({ switcherModels: [] });
 
   /** 接続済みプロバイダーのモデル一覧をまとめて更新する */
   const doRefreshAll = async () => {
@@ -202,6 +231,17 @@ export function ModelPicker({ active, toast, onChoose }: Props) {
         </span>
       </div>
 
+      {manage && (
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
+          <span style={{ fontSize: 13, color: "var(--text-2)" }}>
+            モデル切替に出るモデル：<strong>{checkedCount}件</strong> / 全{entries.length}件
+          </span>
+          <span style={{ flex: 1 }} />
+          <button type="button" className="btn secondary sm" onClick={checkAll}>全部チェック</button>
+          <button type="button" className="btn secondary sm" onClick={uncheckAll}>全部外す</button>
+        </div>
+      )}
+
       <div style={{ display: "flex", gap: 8, marginBottom: 8 }}>
         <input
           className="search-input"
@@ -227,12 +267,12 @@ export function ModelPicker({ active, toast, onChoose }: Props) {
       </div>
 
       <div>
-        <div className="model-row" style={{ cursor: "pointer" }} onClick={chooseAuto}>
+        <div className="model-row" style={{ cursor: manage ? "default" : "pointer" }} onClick={manage ? undefined : chooseAuto}>
           <ProviderTile mono="Au" color="#2563eb" />
           <span className="model-row-main">
             <span className="mid">Eluntra Auto</span>
             <span className="model-sub">
-              質問に合わせて自動選択{autoChoice ? `（目安：${autoChoice.provider.name}）` : ""}
+              質問に合わせて自動選択{manage ? "（常に表示）" : autoChoice ? `（目安：${autoChoice.provider.name}）` : ""}
             </span>
           </span>
           {isAuto && (
@@ -246,11 +286,21 @@ export function ModelPicker({ active, toast, onChoose }: Props) {
           const brand = brandOf(e.model, e.provider);
           return (
             <div
-              key={`${e.pid}:${e.model}`}
+              key={e.key}
               className="model-row"
-              style={{ cursor: "pointer" }}
-              onClick={() => choose(e.pid, e.model)}
+              style={{ cursor: "pointer", opacity: manage && !isChecked(e) ? 0.55 : 1 }}
+              onClick={() => (manage ? toggleChecked(e) : choose(e.pid, e.model))}
             >
+              {manage && (
+                <input
+                  type="checkbox"
+                  checked={isChecked(e)}
+                  onChange={() => toggleChecked(e)}
+                  onClick={(ev) => ev.stopPropagation()}
+                  aria-label={`${e.model} をモデル切替に出す`}
+                  style={{ width: 20, height: 20, flex: "none", accentColor: "var(--accent)" }}
+                />
+              )}
               <ProviderTile pid={brand.logoId} mono={brand.mono} color={brand.color} />
               <span className="model-row-main">
                 <span className="mid">{e.model}</span>
@@ -261,6 +311,19 @@ export function ModelPicker({ active, toast, onChoose }: Props) {
                 </span>
               </span>
               {e.free && <span className="free-badge">無料</span>}
+              {manage && !e.selected && (
+                <button
+                  type="button"
+                  className="btn secondary sm"
+                  style={{ flex: "none" }}
+                  onClick={(ev) => {
+                    ev.stopPropagation();
+                    choose(e.pid, e.model);
+                  }}
+                >
+                  使う
+                </button>
+              )}
               <button
                 type="button"
                 className={`star${e.fav ? " on" : ""}`}
@@ -282,9 +345,11 @@ export function ModelPicker({ active, toast, onChoose }: Props) {
         })}
         {filtered.length === 0 && (
           <p className="set-desc">
-            {onlyFree
-              ? "無料モデルが見つかりません。「一覧を更新」で各社の最新モデルを読み取るか、無料モデルのみを外してください。"
-              : "モデルが見つかりません。検索を変えるか、「一覧を更新」で各社の最新モデルを読み取ってください。"}
+            {!manage && checkedSet !== null && checkedSet.size === 0
+              ? "モデル切替に出すモデルが選ばれていません。設定のモデルタブでチェックしてください。"
+              : onlyFree
+                ? "無料モデルが見つかりません。「一覧を更新」で各社の最新モデルを読み取るか、無料モデルのみを外してください。"
+                : "モデルが見つかりません。検索を変えるか、「一覧を更新」で各社の最新モデルを読み取ってください。"}
           </p>
         )}
         {filtered.length > MAX_ROWS && (
@@ -294,6 +359,7 @@ export function ModelPicker({ active, toast, onChoose }: Props) {
         )}
       </div>
 
+      {!manage && (
       <details style={{ marginTop: 14 }}>
         <summary style={{ fontSize: 13, color: "var(--text-2)", cursor: "pointer", padding: "4px 0" }}>
           モデルIDを直接入力する
@@ -331,6 +397,7 @@ export function ModelPicker({ active, toast, onChoose }: Props) {
           </button>
         </div>
       </details>
+      )}
     </div>
   );
 }

@@ -15,6 +15,7 @@ export const LS = {
   modelMeta: "eluntra_model_meta",
   modelFlags: "eluntra_model_flags",
   favorites: "eluntra_favorites",
+  switcherModels: "eluntra_switcher_models",
   recents: "eluntra_recents",
   connectors: "eluntra_connectors",
   connectorAccounts: "eluntra_connector_accounts",
@@ -60,6 +61,8 @@ export interface AppState {
   /** プロバイダーID → モデルID → 無料/通常の分類（一覧取得時に価格情報・IDから判定） */
   modelFlags: Record<string, Record<string, ModelFlag>>;
   favorites: Record<string, string[]>;
+  /** モデル切替に出すモデル（"pid|model"）。null は全部出す（未設定） */
+  switcherModels: string[] | null;
   recents: string[];
   conf: AppConfig;
   sessions: ChatSession[];
@@ -154,6 +157,7 @@ function initialState(): AppState {
     modelMeta: readJSON(LS.modelMeta, {}),
     modelFlags,
     favorites: readJSON(LS.favorites, {}),
+    switcherModels: readJSON<string[] | null>(LS.switcherModels, null),
     recents: readJSON(LS.recents, []),
     conf,
     sessions: readJSON(LS.sessions, []),
@@ -180,6 +184,7 @@ const SYNCED_SLICES: Array<keyof AppState> = [
   "fetchedModels",
   "modelFlags",
   "favorites",
+  "switcherModels",
   "conf",
   "sessions",
   "notes",
@@ -210,6 +215,7 @@ export function update(patch: Partial<AppState>): void {
   if (patch.modelMeta) writeJSON(LS.modelMeta, state.modelMeta);
   if (patch.modelFlags) writeJSON(LS.modelFlags, state.modelFlags);
   if (patch.favorites) writeJSON(LS.favorites, state.favorites);
+  if ("switcherModels" in patch) writeJSON(LS.switcherModels, state.switcherModels);
   if (patch.recents) writeJSON(LS.recents, state.recents);
   if (patch.conf) writeJSON(LS.conf, state.conf);
   if (patch.sessions) writeJSON(LS.sessions, state.sessions);
