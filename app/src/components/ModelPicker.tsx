@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { resolveAuto } from "../lib/auto";
 import { brandOf } from "../lib/brands";
-import { fetchModels } from "../lib/providers/chat";
+import { fetchModels, testModel } from "../lib/providers/chat";
 import {
   allProviders, getState, hasCredentials, isCustomId, keyStateLabel, keyStateOf, modelListOf, providerDefOf, selectedModel, toggleFavorite, update, useStore,
 } from "../lib/store";
@@ -63,6 +63,25 @@ export function ModelPicker({ active, toast, onChoose, mode = "switch" }: Props)
   const [onlyFree, setOnlyFree] = useState(false);
   const [busy, setBusy] = useState(false);
   const [manual, setManual] = useState("");
+  const [testingKey, setTestingKey] = useState<string | null>(null);
+  const [testResults, setTestResults] = useState<Record<string, { ok: boolean; msg: string }>>({});
+
+  /** モデル単体の接続テスト（実際に小さなメッセージを送る） */
+  const doTestModel = async (e: ModelEntry) => {
+    if (testingKey) return;
+    setTestingKey(e.key);
+    setTestResults((prev) => {
+      const next = { ...prev };
+      delete next[e.key];
+      return next;
+    });
+    try {
+      const r = await testModel(e.provider, e.model);
+      setTestResults((prev) => ({ ...prev, [e.key]: r }));
+    } finally {
+      setTestingKey(null);
+    }
+  };
   const [manualPid, setManualPid] = useState<string>("");
 
   useEffect(() => {
@@ -284,9 +303,10 @@ export function ModelPicker({ active, toast, onChoose, mode = "switch" }: Props)
 
         {visible.map((e) => {
           const brand = brandOf(e.model, e.provider);
+          const result = testResults[e.key];
           return (
+            <div key={e.key}>
             <div
-              key={e.key}
               className="model-row"
               style={{ cursor: "pointer", opacity: manage && !isChecked(e) ? 0.55 : 1 }}
               onClick={() => (manage ? toggleChecked(e) : choose(e.pid, e.model))}
@@ -326,6 +346,18 @@ export function ModelPicker({ active, toast, onChoose, mode = "switch" }: Props)
               )}
               <button
                 type="button"
+                className="btn secondary sm"
+                style={{ flex: "none" }}
+                disabled={testingKey !== null}
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  void doTestModel(e);
+                }}
+              >
+                {testingKey === e.key ? "確認中…" : "テスト"}
+              </button>
+              <button
+                type="button"
                 className={`star${e.fav ? " on" : ""}`}
                 aria-label="お気に入り"
                 onClick={(ev) => {
@@ -340,6 +372,19 @@ export function ModelPicker({ active, toast, onChoose, mode = "switch" }: Props)
                   <Icon name="check" className="ic sm" />
                 </span>
               )}
+            </div>
+            {result && (
+              <p
+                style={{
+                  margin: "0 8px 10px",
+                  fontSize: 12.5,
+                  lineHeight: 1.5,
+                  color: result.ok ? "var(--success)" : "var(--danger, #c0392b)",
+                }}
+              >
+                {result.ok ? "○ " : "× "}{result.msg}
+              </p>
+            )}
             </div>
           );
         })}

@@ -117,6 +117,9 @@ function missingBaseError(p: ProviderDef): UserError {
 
 /** プロバイダーごとの通信経路（カスタムはバックエンド中継、ローカルは直接、それ以外は自動） */
 function routeModeOf(p: ProviderDef): RouteMode {
+  // 識別なしカスタムは直接接続を先に試す（地域制限のある接続先対策）。
+  // 識別ありはUser-Agentを付けるため必ず中継経由。
+  if (p.custom && (!p.custom.identity || p.custom.identity === "none")) return "custom-direct";
   if (p.backendProxy) return "backend";
   if (p.local) return "direct";
   return "auto";
@@ -855,6 +858,44 @@ export async function testConnection(p: ProviderDef): Promise<TestResult> {
           ? "接続先に届きませんでした。対処：ベースURLが正しいか、接続先サーバーが応答するか確認してください。"
           : "いま接続を確認できませんでした。対処：電波の良い場所でもう一度試してください。",
     };
+  }
+}
+
+/**
+ * モデル単体の接続テスト。モデル一覧の取得ではなく、そのモデルへ実際に
+ * 小さなメッセージを送って返ってくるかを確認する（Xingchiのように
+ * 一覧は通るのにチャットが503になるケースを切り分けるため）。
+ */
+export async function testModel(p: ProviderDef, model: string): Promise<TestResult> {
+  const st = getState();
+  const raw = (st.keys[p.id] || "").trim();
+  if (!model) return { ok: false, msg: "モデルが選ばれていません。" };
+  if (p.backendProxy && !effectiveBase(p.id)) {
+    return { ok: false, msg: "ベースURLが未入力です。設定のプロバイダータブで入力して保存してください。" };
+  }
+  if (!p.noKey && !raw && !isCustomId(p.id)) {
+    return { ok: false, msg: `キーが未入力です。設定のプロバイダータブで${p.name}のキーを保存してください。` };
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 45000);
+  const started = Date.now();
+  try {
+    const r = await completeChat(p, model, [{ role: "user", content: "ping" }], ctrl.signal);
+    const sec = ((Date.now() - started) / 1000).toFixed(1);
+    const reply = (r.text || "").trim().replace(/\s+/g, " ").slice(0, 40);
+    if (!reply) return { ok: false, msg: `応答が空でした（${sec}秒）。モデル名と接続先を確認してください。` };
+    const st2 = getState();
+    update({ tested: { ...st2.tested, [p.id]: true } });
+    return { ok: true, msg: `接続できました（${sec}秒）。返答：「${reply}」` };
+  } catch (e) {
+    const sec = ((Date.now() - started) / 1000).toFixed(1);
+    if (ctrl.signal.aborted) {
+      return { ok: false, msg: `45秒待っても返答がありませんでした。対処：時間をおいて再試行するか、別のモデルを選んでください。` };
+    }
+    const detail = e instanceof Error ? e.message : "通信できませんでした";
+    return { ok: false, msg: `${detail}（${sec}秒）` };
+  } finally {
+    clearTimeout(timer);
   }
 }
 

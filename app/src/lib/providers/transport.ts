@@ -16,7 +16,7 @@ export const BROWSER_URL = "https://eluntra.vercel.app/api/browser";
  * - "direct": 常にブラウザから直接
  * - "backend": 常に /api/custom-proxy 経由（カスタムプロバイダー用。フォールバックなし）
  */
-export type RouteMode = "auto" | "direct" | "backend";
+export type RouteMode = "auto" | "direct" | "backend" | "custom-direct";
 
 function normalizeMode(mode: RouteMode | boolean | undefined): RouteMode {
   if (mode === true) return "direct";
@@ -72,6 +72,28 @@ export async function apiFetch(url: string, opts?: RequestInit, mode: RouteMode 
     headers.set("x-target-url", url);
     return fetch(CUSTOM_PROXY_URL, { ...opts, headers });
   }
+  if (m === "custom-direct") {
+    // 識別なしカスタムはまずブラウザから直接つなぐ。OmniAIのように
+    // 中継サーバーの地域を弾く接続先でも、端末の地域なら通ることがある。
+    // CORSで弾かれた／地域制限の応答が返ったら中継（東京リージョン）へ切り替える。
+    try {
+      const res = await fetch(url, opts);
+      if (res.status === 403 || res.status === 451) {
+        const text = await res.clone().text().catch(() => "");
+        if (/region|地域|not available|unavailable in your|サービスを提供/i.test(text)) {
+          const headers = new Headers(opts?.headers);
+          headers.set("x-target-url", url);
+          return fetch(CUSTOM_PROXY_URL, { ...opts, headers });
+        }
+      }
+      return res;
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") throw e;
+      const headers = new Headers(opts?.headers);
+      headers.set("x-target-url", url);
+      return fetch(CUSTOM_PROXY_URL, { ...opts, headers });
+    }
+  }
   if (m === "direct" || !proxyEnabled()) return fetch(url, opts);
   const headers = new Headers(opts?.headers);
   headers.set("x-target-url", url);
@@ -87,6 +109,8 @@ export function friendlyError(status: number, bodyText: string, p: ProviderDef):
     detail = String(bodyText || "").slice(0, 160);
   }
   const tail = detail ? `（詳細：${detail}）` : "";
+  if (/region|地域|not available|unavailable in your|サービスを提供/i.test(detail))
+    return `接続先がこの地域からの利用を制限しています。対処：少し待って再試行してください（中継は東京経由に切り替わります）。直らない場合は、モデルIDを直接入力して使うか、別の接続先を選んでください。${tail}`;
   if (status === 401 || status === 403)
     return `キーが正しくないか、権限がありません。対処：設定で「${p.name}」のキーを貼り直し、「接続テスト」を押してください。${tail}`;
   if (status === 404)

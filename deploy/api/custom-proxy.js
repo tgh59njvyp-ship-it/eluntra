@@ -10,7 +10,7 @@
 import { lookup } from "node:dns/promises";
 import { Readable } from "node:stream";
 
-export const config = { runtime: "nodejs" };
+export const config = { runtime: "nodejs", regions: ["hnd1"] }; // 東京経由（OmniAI等の地域制限対策）
 
 const MAX_BODY_BYTES = 10 * 1024 * 1024; // 10MB
 const FORWARD_REQ_HEADERS = [
